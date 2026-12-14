@@ -177,6 +177,16 @@ impl Canvas {
         }
     }
 
+    /// What has been drawn, to draw again elsewhere.
+    pub fn into_picture(self) -> Picture {
+        // SAFETY: waits for drawing to finish.
+        unsafe { GdiFlush() };
+        Picture {
+            size: (self.width, self.height),
+            pixels: self.pixels().to_vec().into(),
+        }
+    }
+
     pub fn pixels(&self) -> &[u8] {
         // SAFETY: the bitmap holds this many bytes for as long as `self` lives.
         unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
@@ -298,6 +308,11 @@ impl Canvas {
 
     /// Puts the picture on a layered window at this place on the screen.
     pub fn show(&self, window: HWND, x: i32, y: i32) {
+        self.show_faded(window, x, y, 255);
+    }
+
+    /// As `show`, with the whole window let through by `alpha`.
+    pub fn show_faded(&self, window: HWND, x: i32, y: i32, alpha: u8) {
         let place = POINT { x, y };
         let size = SIZE {
             cx: self.width,
@@ -307,7 +322,7 @@ impl Canvas {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         // SAFETY: all of it lives across the call.

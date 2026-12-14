@@ -35,6 +35,11 @@ folder. The installed copy does not have it yet.
 beside Tern in `%LOCALAPPDATA%\Programs\Tern`. It starts at sign-in unless
 unticked in its menu (the `TernDock` value under the user's Run key); `--restore`
 also unticks it. Not yet checked across a real sign-out.
+
+Animations (`motion.rs`, off from the dock's menu): icons grow under the
+pointer, a launching app's icon hops until its window appears, and the tray
+panel fades up. The 15 ms frame timer runs only while something moves. The hop
+has not been watched by hand.
 Right-click the dock for colour, transparency, size and quit; the mouse wheel
 over it resizes. A tap of the Windows key opens Blinkseek. To get out: quit from
 the menu, `tern-shell --quit`, or `tern-shell --restore`. Killing it also brings

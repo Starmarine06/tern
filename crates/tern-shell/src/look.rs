@@ -17,6 +17,8 @@ pub struct Look {
     pub size: u32,
     /// Whether the dock starts when the user signs in.
     pub signin: bool,
+    /// Growing and hopping icons, and the tray panel sliding open.
+    pub animate: bool,
 }
 
 impl Default for Look {
@@ -26,6 +28,7 @@ impl Default for Look {
             opacity: 70,
             size: 75,
             signin: true,
+            animate: true,
         }
     }
 }
@@ -55,6 +58,7 @@ impl Look {
                     }
                 }
                 "signin" => look.signin = value != "0",
+                "animate" => look.animate = value != "0",
                 _ => {}
             }
         }
@@ -77,11 +81,12 @@ impl Look {
         std::fs::write(
             file,
             format!(
-                "color={:06x}\nopacity={}\nsize={}\nsignin={}\n",
+                "color={:06x}\nopacity={}\nsize={}\nsignin={}\nanimate={}\n",
                 self.color,
                 self.opacity,
                 self.size,
-                u8::from(self.signin)
+                u8::from(self.signin),
+                u8::from(self.animate)
             ),
         )
     }

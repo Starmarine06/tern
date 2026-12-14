@@ -13,6 +13,7 @@
 
 mod dock;
 mod look;
+mod motion;
 mod paint;
 mod signin;
 mod strip;

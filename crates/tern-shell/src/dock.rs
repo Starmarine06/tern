@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -33,6 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use tern_win::apps::{self, Pin};
 
 use crate::look::{CLEAREST, Look, SIZES};
+use crate::motion;
 use crate::paint::{Area, Canvas, Picture};
 use crate::tray::{self, SEEN, Update};
 use crate::{signin, strip, taskbar};
@@ -53,6 +54,11 @@ const PAD: i32 = 10;
 /// Room above the dock for the name of what is under the pointer.
 const TIP: i32 = 36;
 const PILL: i32 = 42;
+/// Room for icons to grow and hop above the dock.
+const HEADROOM: i32 = 24;
+/// The timer that looks around, and the one that draws frames while moving.
+const LOOK: usize = 1;
+const FRAME: usize = 2;
 
 const SYMBOLS: &str = "Segoe Fluent Icons";
 const WORDS: &str = "Segoe UI";
@@ -138,6 +144,16 @@ struct Dock {
     ticks: u32,
     /// The middle of the `^` button and the top of the pill, on screen.
     arrow: (i32, i32),
+    /// Where the pointer is along the dock, in places from the first icon.
+    pointer: f32,
+    /// How strongly icons are grown, from 0 to 1.
+    level: f32,
+    /// Programs just started, and when.
+    hopping: HashMap<String, Instant>,
+    /// When the tray panel was opened.
+    opened: Option<Instant>,
+    /// Whether the frame timer is running.
+    moving: bool,
     /// Our stand-in for Explorer's tray window.
     tray_window: isize,
 }
@@ -277,8 +293,19 @@ impl Dock {
                     }
                     None => app.exe.clone(),
                 };
-                tern_win::thumbs::load(&source, SOURCE, true)
-                    .map(|i| Picture::from_rgba(i.width, i.height, i.rgba))
+                let full = tern_win::thumbs::load(&source, SOURCE, true)
+                    .map(|i| Picture::from_rgba(i.width, i.height, i.rgba))?;
+                // Big enough for the largest it is drawn, so frames stay cheap.
+                let side = (scaled(ICON) as f32 * (1.0 + motion::GROW)).ceil() as i32;
+                let canvas = Canvas::new(side, side)?;
+                let whole = Area {
+                    x: 0,
+                    y: 0,
+                    w: side,
+                    h: side,
+                };
+                canvas.picture(&full, whole);
+                Some(canvas.into_picture())
             })
             .clone()
     }
@@ -298,66 +325,98 @@ impl Dock {
         canvas.outline(area, radius, self.look.ink(55));
     }
 
+    /// The pointer's effect, if animations are wanted.
+    fn grown(&self, n: usize) -> f32 {
+        if self.look.animate {
+            motion::scale(n, self.pointer, self.level)
+        } else {
+            1.0
+        }
+    }
+
     fn draw_bar(&mut self) {
         let (cell, icon, pad, height) = (scaled(CELL), scaled(ICON), scaled(PAD), scaled(HEIGHT));
         let tip = scaled(TIP);
+        let top = tip + scaled(HEADROOM);
         let count = self.apps.len() + FIXED.len();
-        let width = count as i32 * cell + pad * 2;
-        // Room for a long name over the first or last icon.
+        let widths: Vec<i32> = (0..count)
+            .map(|n| (cell as f32 * self.grown(n)).round() as i32)
+            .collect();
+        let width = widths.iter().sum::<i32>() + pad * 2;
+        // Room for a long name over the first or last icon, and for growth.
         let spare = scaled(120);
-        let Some(canvas) = Canvas::new(width + spare * 2, tip + height) else {
+        // The window keeps one size, so the pointer's place in it is steady.
+        let Some(canvas) = Canvas::new(count as i32 * cell + pad * 2 + spare * 2, top + height)
+        else {
             return;
         };
         let bar = Area {
-            x: spare,
-            y: tip,
+            x: (canvas.width - width) / 2,
+            y: top,
             w: width,
             h: height,
         };
         self.surface(&canvas, bar, scaled(19));
         let mut hits = vec![(bar, Target::Blank)];
         let mut name = None;
-        for n in 0..count {
+        let mut left = bar.x + pad;
+        for (n, &wide) in widths.iter().enumerate() {
             let target = FIXED
                 .get(n)
                 .map_or_else(|| Target::App(n - FIXED.len()), |f| f.0);
-            let here = Area {
-                x: bar.x + pad + n as i32 * cell,
-                y: bar.y,
-                w: cell,
-                h: height,
+            let scale = self.grown(n);
+            let size = (icon as f32 * scale).round() as i32;
+            // Icons stand on one line and grow upwards from it.
+            let floor = bar.y + (height - icon) / 2 - scaled(2) + icon;
+            let app = (n >= FIXED.len()).then(|| self.apps[n - FIXED.len()].clone());
+            let hop = app
+                .as_ref()
+                .and_then(|a| self.hopping.get(&a.key))
+                .filter(|_| self.look.animate)
+                .map_or(0, |since| {
+                    (motion::hop(since.elapsed().as_secs_f32()) * icon as f32) as i32
+                });
+            let picture = Area {
+                x: left + (wide - size) / 2,
+                y: floor - size - hop,
+                w: size,
+                h: size,
             };
+            let here = Area {
+                x: left,
+                y: picture.y.min(bar.y),
+                w: wide,
+                h: bar.y + height - picture.y.min(bar.y),
+            };
+            left += wide;
             hits.push((here, target));
             let lit = self.lit(BAR, target);
-            let inner = Area {
-                x: here.x + scaled(2),
-                y: here.y + scaled(5),
-                w: cell - scaled(4),
-                h: height - scaled(10),
-            };
             if lit {
-                canvas.fill(inner, scaled(10), self.look.ink(28));
-                name = FIXED.get(n).map(|f| (here, f.1.to_owned()));
+                // Growing shows what is pointed at; without it, a tint does.
+                if !self.look.animate {
+                    let inner = Area {
+                        x: here.x + scaled(2),
+                        y: bar.y + scaled(5),
+                        w: wide - scaled(4),
+                        h: height - scaled(10),
+                    };
+                    canvas.fill(inner, scaled(10), self.look.ink(28));
+                }
+                name = FIXED.get(n).map(|f| (picture, f.1.to_owned()));
             }
-            let picture = Area {
-                x: here.x + (cell - icon) / 2,
-                y: here.y + (height - icon) / 2 - scaled(2),
-                w: icon,
-                h: icon,
-            };
             let ink = self.look.ink(235);
-            let symbol = |value| canvas.text(picture, value, SYMBOLS, icon * 2 / 3, ink);
+            let symbol = |value| canvas.text(picture, value, SYMBOLS, size * 2 / 3, ink);
             match target {
                 Target::Start => {
                     // Four squares.
-                    let side = icon * 2 / 7;
+                    let side = size * 2 / 7;
                     let gap = scaled(2).max(1);
-                    let left = picture.x + (icon - side * 2 - gap) / 2;
-                    let top = picture.y + (icon - side * 2 - gap) / 2;
+                    let x = picture.x + (size - side * 2 - gap) / 2;
+                    let y = picture.y + (size - side * 2 - gap) / 2;
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                         let square = Area {
-                            x: left + dx * (side + gap),
-                            y: top + dy * (side + gap),
+                            x: x + dx * (side + gap),
+                            y: y + dy * (side + gap),
                             w: side,
                             h: side,
                         };
@@ -367,7 +426,7 @@ impl Dock {
                 Target::Search => symbol("\u{E721}"),
                 Target::TaskView => symbol("\u{E7C4}"),
                 _ => {
-                    let app = self.apps[n - FIXED.len()].clone();
+                    let Some(app) = app else { continue };
                     match self.app_picture(&app) {
                         Some(found) => canvas.picture(&found, picture),
                         None => symbol("\u{E8FC}"),
@@ -376,7 +435,7 @@ impl Dock {
                         let active = app.windows.iter().any(|w| w.0 == self.front);
                         let long = if active { scaled(16) } else { scaled(5) };
                         let dot = Area {
-                            x: here.x + (cell - long) / 2,
+                            x: here.x + (wide - long) / 2,
                             y: bar.y + height - scaled(7),
                             w: long,
                             h: scaled(4),
@@ -389,7 +448,7 @@ impl Dock {
                         canvas.fill(dot, scaled(2), color);
                     }
                     if lit {
-                        name = Some((here, app.name));
+                        name = Some((picture, app.name));
                     }
                 }
             }
@@ -397,11 +456,12 @@ impl Dock {
         if let Some((over, name)) = name {
             let size = lettering(13);
             let wide = canvas.measure(&name, WORDS, size).min(spare * 2) + scaled(20);
+            let tall = tip - scaled(8);
             let area = Area {
                 x: (over.x + over.w / 2 - wide / 2).clamp(0, canvas.width - wide),
-                y: scaled(2),
+                y: (over.y.min(bar.y) - tall - scaled(6)).max(0),
                 w: wide,
-                h: tip - scaled(8),
+                h: tall,
             };
             canvas.fill(area, scaled(9), self.look.surface(20));
             canvas.outline(area, scaled(9), self.look.ink(55));
@@ -414,6 +474,55 @@ impl Dock {
             screen.left + (screen.right - screen.left - canvas.width) / 2,
             screen.bottom - scaled(GAP) - canvas.height,
         );
+    }
+
+    /// Where along the dock a point of its window is, in places.
+    fn place(&self, x: i32) -> f32 {
+        let count = (self.apps.len() + FIXED.len()) as i32;
+        let cell = scaled(CELL);
+        // The window is centred on the icons at rest.
+        let width = count * cell + scaled(PAD) * 2 + scaled(120) * 2;
+        let first = (width - count * cell) / 2;
+        (x - first) as f32 / cell as f32
+    }
+
+    /// Where the icons should be heading: grown under the pointer, else at rest.
+    fn target_level(&self) -> f32 {
+        let over = self.hover.is_some_and(|(window, _)| window == BAR);
+        if over && self.look.animate { 1.0 } else { 0.0 }
+    }
+
+    /// Draws the next frame. False once nothing is moving any more.
+    fn step(&mut self) -> bool {
+        let target = self.target_level();
+        let resting = self.level;
+        self.level = motion::ease(self.level, target);
+        self.hopping.retain(|key, since| {
+            let started = self
+                .apps
+                .iter()
+                .any(|a| a.key == *key && !a.windows.is_empty());
+            !started && since.elapsed().as_secs_f32() < motion::HOPPING
+        });
+        let opening = self
+            .opened
+            .is_some_and(|at| at.elapsed().as_secs_f32() < motion::OPENING);
+        self.draw_bar();
+        if self.opened.is_some() {
+            self.draw_panel();
+            if !opening {
+                self.opened = None;
+            }
+        }
+        resting != target || self.level != target || !self.hopping.is_empty() || opening
+    }
+
+    /// Starts the frame timer if it isn't running.
+    fn move_on(&mut self) {
+        if !std::mem::replace(&mut self.moving, true) {
+            // SAFETY: a timer on our own window, stopped once all is still.
+            unsafe { SetTimer(self.windows[BAR] as HWND, FRAME, 15, None) };
+        }
     }
 
     fn draw_pill(&mut self) {
@@ -571,13 +680,19 @@ impl Dock {
         }
         self.hits[PANEL] = hits;
         let screen = screen();
+        // Fades and rises into place.
+        let open = self
+            .opened
+            .map_or(1.0, |at| motion::opening(at.elapsed().as_secs_f32()));
+        let rise = ((1.0 - open) * scaled(14) as f32) as i32;
         // Centred over the `^` button, but never off the screen.
         let (middle, top) = self.arrow;
         let furthest = screen.right - scaled(GAP) - canvas.width;
-        canvas.show(
+        canvas.show_faded(
             window,
             (middle - canvas.width / 2).min(furthest),
-            top - scaled(GAP) - canvas.height,
+            top - scaled(GAP) - canvas.height + rise,
+            (open * 255.0) as u8,
         );
         // SAFETY: our own window, shown without taking the focus.
         unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
@@ -776,8 +891,8 @@ fn menu(owner: HWND, lines: &[(usize, String)], look: Option<Look>) -> usize {
             if *id == 0 {
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
             } else {
-                // The one line that is a switch.
-                let on = *id == 4 && look.is_some_and(|l| l.signin);
+                // The lines that are switches.
+                let on = look.is_some_and(|l| (*id == 4 && l.signin) || (*id == 5 && l.animate));
                 let tick = if on { MF_CHECKED } else { 0 };
                 AppendMenuW(menu, MF_STRING | tick, *id, tray::wide(label).as_ptr());
             }
@@ -851,6 +966,7 @@ fn settings_menu(owner: HWND) {
         (1, "Colour…".to_owned()),
         (2, "Standard colour".to_owned()),
         (0, String::new()),
+        (5, "Animations".to_owned()),
         (4, "Start at sign-in".to_owned()),
         (3, "Quit the dock".to_owned()),
     ];
@@ -865,6 +981,7 @@ fn settings_menu(owner: HWND) {
             wanted.color = Look::default().color;
             wanted.opacity = Look::default().opacity;
         }
+        5 => wanted.animate = !look.animate,
         4 => {
             wanted.signin = !look.signin;
             start_at_signin(wanted.signin);
@@ -892,6 +1009,8 @@ fn wear(look: Look) {
     SIZE.store(look.size, Ordering::Relaxed);
     let (bar, tray_window) = DOCK.with_borrow_mut(|d| {
         d.look = look;
+        // Shrunk for the old size.
+        d.pictures.clear();
         (d.windows[BAR], d.tray_window)
     });
     // A different height leaves a different space for other windows. Explorer
@@ -911,6 +1030,10 @@ fn left_click(target: Target) {
         Target::Clock => press(&[VK_LWIN, u16::from(b'N')]),
         Target::Tray => DOCK.with_borrow_mut(|d| {
             d.panel = !d.panel;
+            d.opened = (d.panel && d.look.animate).then(Instant::now);
+            if d.opened.is_some() {
+                d.move_on();
+            }
             d.draw();
         }),
         Target::App(n) => {
@@ -930,6 +1053,10 @@ fn left_click(target: Target) {
                     None => {
                         if let Some(link) = &app.link {
                             launch(link);
+                            DOCK.with_borrow_mut(|d| {
+                                d.hopping.insert(app.key.clone(), Instant::now());
+                                d.move_on();
+                            });
                         }
                     }
                 },
@@ -1047,6 +1174,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         i32::from((l >> 16) as u16 as i16),
     );
     match message {
+        WM_TIMER if w == FRAME => DOCK.with_borrow_mut(|d| {
+            if !d.step() {
+                d.moving = false;
+                // SAFETY: the frame timer on our own window.
+                unsafe { KillTimer(d.windows[BAR] as HWND, FRAME) };
+            }
+        }),
         WM_TIMER => tick(),
         // Rolling the wheel over the dock or pill resizes them.
         WM_MOUSEWHEEL => {
@@ -1083,8 +1217,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 unsafe { TrackMouseEvent(&mut leave) };
                 DOCK.with_borrow_mut(|d| {
                     let hover = target.map(|t| (which, t));
-                    if d.hover != hover {
-                        d.hover = hover;
+                    let changed = d.hover != hover;
+                    d.hover = hover;
+                    if which == BAR && d.look.animate {
+                        d.pointer = d.place(point.0);
+                        d.move_on();
+                    }
+                    // While moving, the next frame shows it.
+                    if changed && (!d.moving || which != BAR) {
                         d.draw();
                     }
                 });
@@ -1102,6 +1242,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         }
         WM_MOUSELEAVE => DOCK.with_borrow_mut(|d| {
             if d.hover.take().is_some() {
+                if d.level > 0.0 {
+                    d.move_on();
+                }
                 d.draw();
             }
         }),
@@ -1209,7 +1352,7 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
     unsafe {
         ShowWindow(windows[BAR], SW_SHOWNOACTIVATE);
         ShowWindow(windows[PILL_WINDOW], SW_SHOWNOACTIVATE);
-        SetTimer(windows[BAR], 1, 100, None);
+        SetTimer(windows[BAR], LOOK, 100, None);
         if let Some(seconds) = seconds {
             let millis = u32::try_from(seconds.saturating_mul(1000)).unwrap_or(u32::MAX);
             SetTimer(null_mut(), 0, millis, Some(stop_later));

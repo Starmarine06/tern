@@ -20,18 +20,20 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - Faster copy for folders of many small files
 - Refreshes when other programs change the folder
 - Light and dark, or following Windows
+- Tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, middle-click, drag to reorder, drop files on a tab
+- Windows' own file, folder and drive icons, with picture thumbnails in the list
 
 ## Partly done
 - Undo does not reach work done in other programs, overwritten files or permanent delete.
 - The sidebar pins folders, but pins can't be reordered.
 
 ## Needed before it can replace Explorer
-- Real file icons in the list, and thumbnail views for any folder
+- Thumbnail views for any folder
 - Icon, list and tile views
 - Search inside file contents, and by size or date
 - This PC, Recycle Bin, network locations, phones and cameras
 - Zip files opened like folders
-- Tabs
+- Drag a tab out into its own window, reopen a closed tab
 - Remember window size, sort and view
 - Resize and choose columns
 - Warning when a rename changes the extension

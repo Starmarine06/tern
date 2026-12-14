@@ -264,6 +264,13 @@ impl Files {
                 self.start_band(ui, at);
             }
         }
+        if response.middle_clicked()
+            && let Some(entry) = self.entries.get(index)
+            && entry.is_dir
+        {
+            let folder = self.dir.join(&entry.name);
+            self.new_tab(folder, false, ui.ctx());
+        }
         if response.secondary_clicked() {
             if !selected {
                 self.selection.only(index);
@@ -295,7 +302,7 @@ impl Files {
         let mut rename_done = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         Self::scroll_area()
-            .id_salt(&self.dir)
+            .id_salt((self.tab_id(), &self.dir))
             .show_rows(ui, ROW, self.shown.len(), |ui, range| {
                 let left = ui.max_rect().left();
                 let top = ui.max_rect().top() - range.start as f32 * ROW;
@@ -312,6 +319,9 @@ impl Files {
                         ui.allocate_exact_size(vec2(width, ROW), Sense::click_and_drag());
                     let entry = &self.entries[index];
                     let path = self.dir.join(&entry.name);
+                    let (is_dir, modified) = (entry.is_dir, entry.modified);
+                    let picture = self.file_icon(ui, &path, is_dir, modified, 20.0);
+                    let entry = &self.entries[index];
                     let selected = self.selection.contains(index);
                     let faded = entry.hidden || self.cut.contains(&path);
                     let renaming = self.renaming.as_mut().filter(|r| r.index == index);
@@ -320,6 +330,7 @@ impl Files {
                         faded,
                         named: renaming.is_none(),
                         searching,
+                        picture,
                     };
                     let name_end = row(ui, rect, &response, entry, look, p);
                     if let Some(renaming) = renaming {
@@ -361,6 +372,8 @@ struct Look {
     named: bool,
     /// Show where each result lives instead of its type.
     searching: bool,
+    /// The real icon, once Windows has supplied it.
+    picture: Option<egui::TextureHandle>,
 }
 
 /// `Some(true)` to apply the new name, `Some(false)` to drop it.
@@ -408,14 +421,13 @@ fn row(ui: &Ui, rect: Rect, response: &Response, entry: &Entry, look: Look, p: P
     let cols = columns(rect, look.searching);
     let y = rect.center().y;
     let fade = if look.faded { 0.55 } else { 1.0 };
-    let (symbol, color) = kind_icon(entry.kind(), p);
-    glyph(
-        ui,
-        pos2(rect.left() + 20.0, y),
-        symbol,
-        16.0,
-        color.gamma_multiply(fade),
-    );
+    let at = pos2(rect.left() + 20.0, y);
+    if let Some(picture) = &look.picture {
+        crate::icons::paint(ui, picture, at, 20.0, fade);
+    } else {
+        let (symbol, color) = kind_icon(entry.kind(), p);
+        glyph(ui, at, symbol, 16.0, color.gamma_multiply(fade));
+    }
     let mut name_end = cols.name.0;
     if look.named {
         let color = p.text.gamma_multiply(fade);

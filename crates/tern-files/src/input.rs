@@ -71,8 +71,17 @@ impl Files {
         if pressed(Modifiers::NONE, Key::F5) {
             self.refresh(ctx);
         }
+        if pressed(Modifiers::COMMAND, Key::T) {
+            self.new_tab(crate::HOME.into(), true, ctx);
+        }
         if pressed(Modifiers::COMMAND, Key::W) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.close_tab(self.active, ctx);
+        }
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab) {
+            self.cycle_tab(-1, ctx);
+        }
+        if pressed(Modifiers::COMMAND, Key::Tab) {
+            self.cycle_tab(1, ctx);
         }
         if pressed(Modifiers::ALT, Key::P) {
             self.settings.preview = !self.settings.preview;

@@ -390,11 +390,15 @@ impl Files {
                 continue;
             }
             // Keep what is selected selected while more results stream in.
-            let chosen: Vec<String> = self
+            let mut chosen: Vec<String> = self
                 .selection
                 .iter()
                 .filter_map(|i| self.entries.get(i).map(|e| e.name.clone()))
                 .collect();
+            // Or what was selected when this tab was last on screen.
+            if chosen.is_empty() {
+                chosen = std::mem::take(&mut self.select_after);
+            }
             self.entries = results.entries;
             self.select_names(&chosen);
             self.shown = (0..self.entries.len()).collect();

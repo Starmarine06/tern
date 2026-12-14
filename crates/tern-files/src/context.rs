@@ -27,6 +27,7 @@ pub struct Popup {
 #[derive(Clone)]
 enum Do {
     Open,
+    NewTab(PathBuf),
     NewWindow(PathBuf),
     OpenWith(PathBuf),
     OpenLocation(PathBuf),
@@ -167,6 +168,8 @@ impl Files {
         };
         line(ui, icon::OPEN, "Open", "Enter", one, Do::Open);
         if folder {
+            let tab = Do::NewTab(first.clone());
+            line(ui, icon::OPEN, "Open in new tab", "", true, tab);
             let new = Do::NewWindow(first.clone());
             line(ui, icon::PANE, "Open in new window", "", true, new);
             let terminal = Do::Terminal(first.clone());
@@ -297,6 +300,7 @@ impl Files {
                     self.open(index, ctx);
                 }
             }
+            Do::NewTab(folder) => self.new_tab(folder, true, ctx),
             Do::NewWindow(folder) => self.new_window(&folder),
             Do::OpenWith(file) => {
                 // Closing the dialog without choosing also reports an error.

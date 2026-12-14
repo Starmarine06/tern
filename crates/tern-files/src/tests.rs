@@ -454,3 +454,52 @@ fn typing_in_the_search_box_finds_files_below_and_escape_returns() {
     assert_eq!(harness.state().1.page(), Page::Folder);
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn tabs_keep_their_own_folder_history_and_selection() {
+    let root = std::env::temp_dir().join(format!("tern-ui-tabs-{}", std::process::id()));
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("a.txt"), "a").unwrap();
+    let mut harness = open_in(&root);
+
+    harness.get_by_label("a.txt").click();
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.tabs.len(), 2);
+    assert_eq!(harness.state().1.page(), Page::Home);
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    settle(&mut harness);
+    wait_for(&mut harness, |f| f.selection.len() == 1);
+    assert_eq!(harness.state().1.dir, root);
+    assert_eq!(harness.state().1.selected_paths(), [root.join("a.txt")]);
+
+    // A middle click opens the folder behind the current tab.
+    harness
+        .get_by_label("sub")
+        .click_button(egui::PointerButton::Middle);
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().1.tabs.len(), 3);
+    assert_eq!(harness.state().1.dir, root);
+
+    harness.get_by_label("Tab sub").click();
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root.join("sub"));
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    settle(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
+    settle(&mut harness);
+    assert!(
+        harness.state().1.back.is_empty(),
+        "history belongs to its tab"
+    );
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    settle(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.tabs.len(), 1);
+    fs::remove_dir_all(&root).unwrap();
+}

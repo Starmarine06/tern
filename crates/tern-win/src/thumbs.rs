@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SIIGBF_RESIZETOFIT,
 };
 use windows::core::PCWSTR;
 
@@ -25,7 +26,8 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
-pub type Key = (PathBuf, u32);
+/// Path, size in pixels, and whether to give the icon rather than a thumbnail.
+pub type Key = (PathBuf, u32, bool);
 
 type Queue = Arc<(Mutex<Vec<Key>>, Condvar)>;
 
@@ -38,18 +40,28 @@ impl Thumbs {
     pub fn new(wake: impl Fn() + Send + Clone + 'static) -> Self {
         let queue: Queue = Arc::default();
         let (send, ready) = channel();
-        for _ in 0..3 {
-            let (queue, send, wake) = (queue.clone(), send.clone(), wake.clone());
-            std::thread::spawn(move || work(&queue, &send, &wake));
-        }
+        let shared = queue.clone();
+        std::thread::spawn(move || {
+            // Windows' icon system can hand out a blank page if several threads
+            // hit it cold, and that would be cached. One thread goes first.
+            // SAFETY: COM stays initialised for the life of this worker.
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+            load(Path::new(&windows), 32, true);
+            for _ in 0..2 {
+                let (queue, send, wake) = (shared.clone(), send.clone(), wake.clone());
+                std::thread::spawn(move || work(&queue, &send, &wake));
+            }
+            work(&shared, &send, &wake);
+        });
         Self { queue, ready }
     }
 
     /// The newest request is served first, so what is on screen wins.
-    pub fn request(&self, path: &Path, size: u32) {
+    pub fn request(&self, path: &Path, size: u32, icon: bool) {
         let (list, waiting) = &*self.queue;
         if let Ok(mut list) = list.lock() {
-            list.push((path.to_path_buf(), size));
+            list.push((path.to_path_buf(), size, icon));
             waiting.notify_one();
         }
     }
@@ -76,7 +88,7 @@ fn work(queue: &Queue, send: &Sender<(Key, Option<Image>)>, wake: &impl Fn()) {
                 }
             }
         };
-        let image = load(&key.0, key.1);
+        let image = load(&key.0, key.1, key.2);
         // The window has closed.
         if send.send((key, image)).is_err() {
             return;
@@ -86,19 +98,19 @@ fn work(queue: &Queue, send: &Sender<(Key, Option<Image>)>, wake: &impl Fn()) {
 }
 
 /// Blocks; call from a thread with COM initialised.
-pub fn load(path: &Path, size: u32) -> Option<Image> {
+pub fn load(path: &Path, size: u32, icon: bool) -> Option<Image> {
     let path = wide(path);
     let side = size as i32;
     // SAFETY: the path is null terminated; the bitmap returned is ours to delete.
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
-        let bitmap = factory
-            .GetImage(
-                SIZE { cx: side, cy: side },
-                SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK,
-            )
-            .ok()?;
+        let flags = if icon {
+            SIIGBF_ICONONLY
+        } else {
+            SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK
+        };
+        let bitmap = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
         let image = pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         image
@@ -172,7 +184,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("tern-thumb-{}.txt", std::process::id()));
         std::fs::write(&file, "hello").unwrap();
         let thumbs = Thumbs::new(|| {});
-        thumbs.request(&file, 96);
+        thumbs.request(&file, 32, true);
         let (_, image) = thumbs
             .ready
             .recv_timeout(std::time::Duration::from_secs(20))

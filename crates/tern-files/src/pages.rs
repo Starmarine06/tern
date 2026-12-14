@@ -35,13 +35,16 @@ impl Files {
         } else {
             p.folder
         };
-        glyph(
-            ui,
-            pos2(rect.left() + 26.0, rect.center().y),
-            symbol,
-            22.0,
-            tint,
-        );
+        let at = pos2(rect.left() + 26.0, rect.center().y);
+        let real = if symbol == icon::DRIVE {
+            self.drive_icon(ui, &folder, 30.0)
+        } else {
+            self.file_icon(ui, &folder, true, None, 30.0)
+        };
+        match real {
+            Some(texture) => crate::icons::paint(ui, &texture, at, 30.0, 1.0),
+            None => glyph(ui, at, symbol, 22.0, tint),
+        }
         let x = rect.left() + 50.0;
         let width = rect.width() - 58.0;
         match detail {
@@ -178,7 +181,7 @@ impl Files {
                             let selected = self.selection.contains(index);
                             highlight(ui, rect.shrink(3.0), &response, selected, p);
                             let frame = rect.shrink(10.0);
-                            if let Some(texture) = self.picture(&path, modified, 256) {
+                            if let Some(texture) = self.picture(&path, modified, 256, false) {
                                 let full = texture.resolution_vec2();
                                 let scale = (frame.width() / full.x).min(frame.height() / full.y);
                                 let target = Rect::from_center_size(frame.center(), full * scale);

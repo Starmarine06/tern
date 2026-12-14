@@ -47,7 +47,7 @@ pub fn highlight(ui: &Ui, rect: Rect, response: &Response, selected: bool, p: Pa
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
 }
 
-fn icon_button(ui: &mut Ui, symbol: &str, label: &str, enabled: bool) -> Response {
+pub fn icon_button(ui: &mut Ui, symbol: &str, label: &str, enabled: bool) -> Response {
     let p = palette(ui.ctx());
     let sense = if enabled {
         Sense::click()
@@ -342,13 +342,13 @@ impl Files {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         highlight(ui, rect, &response, active, p);
         let color = if active { p.accent } else { p.muted };
-        glyph(
-            ui,
-            pos2(rect.left() + 18.0, rect.center().y),
-            symbol,
-            14.0,
-            color,
-        );
+        let at = pos2(rect.left() + 18.0, rect.center().y);
+        let folder = !path.to_string_lossy().starts_with("::");
+        let real = folder.then(|| self.file_icon(ui, &path, true, None, 18.0));
+        match real.flatten() {
+            Some(texture) => crate::icons::paint(ui, &texture, at, 18.0, 1.0),
+            None => glyph(ui, at, symbol, 14.0, color),
+        }
         let at = pos2(rect.left() + 36.0, rect.center().y);
         text(ui, at, rect.width() - 42.0, name, 14.0, p.text);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
@@ -378,6 +378,13 @@ impl Files {
             .iter()
             .map(|d| (d.name.clone(), d.free, d.total, d.path.clone()))
             .collect();
+        // Pinned to the bottom, so a short window can't push it out of sight.
+        egui::Panel::bottom("settings-link")
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                self.side_item(ui, icon::SETTINGS, "Settings", SETTINGS.into());
+            });
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -397,13 +404,11 @@ impl Files {
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                     highlight(ui, rect, &response, path == self.dir, p);
                     let top = rect.top();
-                    glyph(
-                        ui,
-                        pos2(rect.left() + 18.0, top + 15.0),
-                        icon::DRIVE,
-                        14.0,
-                        p.muted,
-                    );
+                    let at = pos2(rect.left() + 18.0, top + 15.0);
+                    match self.drive_icon(ui, &path, 18.0) {
+                        Some(texture) => crate::icons::paint(ui, &texture, at, 18.0, 1.0),
+                        None => glyph(ui, at, icon::DRIVE, 14.0, p.muted),
+                    }
                     let x = rect.left() + 36.0;
                     let width = rect.width() - 46.0;
                     let label = format!("{name}  {} free", human_size(free));
@@ -424,8 +429,6 @@ impl Files {
                         self.go(path, &ctx);
                     }
                 }
-                ui.add_space(10.0);
-                self.side_item(ui, icon::SETTINGS, "Settings", SETTINGS.into());
             });
     }
 

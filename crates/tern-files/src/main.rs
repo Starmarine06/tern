@@ -2,6 +2,7 @@
 
 mod actions;
 mod context;
+mod icons;
 mod input;
 mod list;
 mod pages;
@@ -9,6 +10,7 @@ mod places;
 mod preview;
 mod search;
 mod settings;
+mod tabs;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -58,6 +60,11 @@ struct Renaming {
 type Picture = (Option<SystemTime>, Option<egui::TextureHandle>);
 
 struct Files {
+    tabs: Vec<tabs::Tab>,
+    active: usize,
+    next_tab: u64,
+    /// One file of each type, whose icon stands for the rest.
+    icon_samples: HashMap<String, PathBuf>,
     dir: PathBuf,
     path_text: String,
     editing_path: bool,
@@ -140,6 +147,10 @@ impl Files {
             Some(local.join("Tern\\index.bin"))
         });
         let mut app = Self {
+            tabs: vec![tabs::Tab::new(0, dir.clone())],
+            active: 0,
+            next_tab: 1,
+            icon_samples: HashMap::new(),
             path_text: String::new(),
             editing_path: false,
             focus_path: false,
@@ -466,6 +477,7 @@ impl Files {
             .show_separator_line(false)
             .frame(bar(p.surface, 8, 8))
             .show(ui, |ui| {
+                self.tab_strip(ui);
                 self.toolbar(ui);
                 self.command_bar(ui);
             });

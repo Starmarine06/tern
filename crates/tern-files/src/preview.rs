@@ -73,12 +73,13 @@ impl Files {
         path: &Path,
         modified: Option<SystemTime>,
         size: u32,
+        icon: bool,
     ) -> Option<egui::TextureHandle> {
-        let key = (path.to_path_buf(), size);
+        let key = (path.to_path_buf(), size, icon);
         match self.pictures.get(&key) {
             Some((made, texture)) if *made == modified => texture.clone(),
             _ => {
-                self.thumbs.request(path, size);
+                self.thumbs.request(path, size, icon);
                 self.pictures.insert(key, (modified, None));
                 None
             }
@@ -91,6 +92,10 @@ impl Files {
             let Some(slot) = self.pictures.get_mut(&key) else {
                 continue;
             };
+            if image.is_none() {
+                // Try another file of this type next time.
+                self.icon_samples.retain(|_, sample| *sample != key.0);
+            }
             slot.1 = image.map(|image| {
                 let pixels = egui::ColorImage::from_rgba_premultiplied(
                     [image.width, image.height],
@@ -100,7 +105,7 @@ impl Files {
             });
         }
         // Textures are cheap to make again, so simply start over when there are many.
-        if self.pictures.len() > 600 {
+        if self.pictures.len() > 1500 {
             self.pictures.clear();
         }
     }
@@ -165,7 +170,7 @@ impl Files {
                 });
         } else {
             let (area, _) = ui.allocate_exact_size(vec2(width, 220.0), egui::Sense::hover());
-            if let Some(texture) = self.picture(&path, entry.modified, 512) {
+            if let Some(texture) = self.picture(&path, entry.modified, 512, false) {
                 let full = texture.resolution_vec2();
                 let scale = (area.width() / full.x).min(area.height() / full.y).min(1.0);
                 let target = egui::Rect::from_center_size(area.center(), full * scale);

@@ -35,7 +35,7 @@ use tern_win::apps::{self, Pin};
 use crate::look::{CLEAREST, Look, SIZES};
 use crate::paint::{Area, Canvas, Picture};
 use crate::tray::{self, SEEN, Update};
-use crate::{strip, taskbar};
+use crate::{signin, strip, taskbar};
 
 const CLASS: &str = "TernDock";
 /// The title of the main window, by which `--quit` finds it.
@@ -136,6 +136,8 @@ struct Dock {
     front: isize,
     hidden: bool,
     ticks: u32,
+    /// The middle of the `^` button and the top of the pill, on screen.
+    arrow: (i32, i32),
     /// Our stand-in for Explorer's tray window.
     tray_window: isize,
 }
@@ -506,6 +508,7 @@ impl Dock {
         // Level with the middle of the dock.
         let y = screen.bottom - scaled(GAP) - (scaled(HEIGHT) + height) / 2;
         canvas.show(self.windows[PILL_WINDOW] as HWND, x, y);
+        self.arrow = (x + tray.x + tray.w / 2, y);
         // Where programs are told their tray icon is.
         tray::set_anchor(Some(RECT {
             left: x + tray.x,
@@ -549,22 +552,32 @@ impl Dock {
             if self.lit(PANEL, Target::Icon(n)) {
                 canvas.fill(here, scaled(10), self.look.ink(28));
             }
-            if let Some(found) = Picture::from_icon(*handle as HICON, picture) {
+            if let Some(found) = Picture::from_icon(*handle as HICON) {
+                // An icon made close to the right size is sharpest left alone.
+                let own = found.width();
+                let side = if (own - picture).abs() * 5 <= picture {
+                    own
+                } else {
+                    picture
+                };
                 let area = Area {
-                    x: here.x + (cell - picture) / 2,
-                    y: here.y + (cell - picture) / 2,
-                    w: picture,
-                    h: picture,
+                    x: here.x + (cell - side) / 2,
+                    y: here.y + (cell - side) / 2,
+                    w: side,
+                    h: side,
                 };
                 canvas.picture(&found, area);
             }
         }
         self.hits[PANEL] = hits;
         let screen = screen();
+        // Centred over the `^` button, but never off the screen.
+        let (middle, top) = self.arrow;
+        let furthest = screen.right - scaled(GAP) - canvas.width;
         canvas.show(
             window,
-            screen.right - scaled(GAP) - canvas.width,
-            screen.bottom - scaled(GAP) * 2 - scaled(HEIGHT) - canvas.height,
+            (middle - canvas.width / 2).min(furthest),
+            top - scaled(GAP) - canvas.height,
         );
         // SAFETY: our own window, shown without taking the focus.
         unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
@@ -763,7 +776,10 @@ fn menu(owner: HWND, lines: &[(usize, String)], look: Option<Look>) -> usize {
             if *id == 0 {
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
             } else {
-                AppendMenuW(menu, MF_STRING, *id, tray::wide(label).as_ptr());
+                // The one line that is a switch.
+                let on = *id == 4 && look.is_some_and(|l| l.signin);
+                let tick = if on { MF_CHECKED } else { 0 };
+                AppendMenuW(menu, MF_STRING | tick, *id, tray::wide(label).as_ptr());
             }
         }
         if let Some(Look { opacity, size, .. }) = look {
@@ -835,6 +851,7 @@ fn settings_menu(owner: HWND) {
         (1, "Colour…".to_owned()),
         (2, "Standard colour".to_owned()),
         (0, String::new()),
+        (4, "Start at sign-in".to_owned()),
         (3, "Quit the dock".to_owned()),
     ];
     let chosen = menu(owner, &lines, Some(look));
@@ -844,7 +861,14 @@ fn settings_menu(owner: HWND) {
             Some(color) => wanted.color = color,
             None => return,
         },
-        2 => wanted = Look::default(),
+        2 => {
+            wanted.color = Look::default().color;
+            wanted.opacity = Look::default().opacity;
+        }
+        4 => {
+            wanted.signin = !look.signin;
+            start_at_signin(wanted.signin);
+        }
         // SAFETY: leaves the message loop on this thread.
         3 => return unsafe { PostQuitMessage(0) },
         1000..2000 => wanted.opacity = chosen as u32 - 1000,
@@ -852,6 +876,12 @@ fn settings_menu(owner: HWND) {
         _ => return,
     }
     wear(wanted);
+}
+
+fn start_at_signin(on: bool) {
+    if let Err(err) = signin::set(on) {
+        eprintln!("could not change starting at sign-in: {err}");
+    }
 }
 
 /// Saves a new look and applies it.
@@ -1159,6 +1189,8 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
     let windows = [create(MAIN)?, create("pill")?, create("tray")?];
     let look = Look::load();
     SIZE.store(look.size, Ordering::Relaxed);
+    // Kept up to date in case the program has moved.
+    start_at_signin(look.signin);
     // Before our tray window exists, so Explorer hears this directly.
     reserve(windows[BAR], true);
     let tray_window = tray::open()?;

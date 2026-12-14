@@ -74,6 +74,14 @@ fn read(path: &PathBuf) -> Option<u32> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+/// Waits until Explorer has a taskbar, or gives up.
+pub fn wait(limit: std::time::Duration) {
+    let end = std::time::Instant::now() + limit;
+    while windows().is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// Hides every taskbar and frees the screen space it used.
 pub fn hide() -> io::Result<()> {
     remember(&saved_path()?, appbar(ABM_GETSTATE, 0) as u32)?;

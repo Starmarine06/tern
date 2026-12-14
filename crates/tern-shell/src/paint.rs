@@ -5,13 +5,13 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, HGDIOBJ,
-    SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush,
+    GetObjectW, HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
 use windows_sys::Win32::Graphics::GdiPlus::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DI_NORMAL, DrawIconEx, HICON, ULW_ALPHA, UpdateLayeredWindow,
+    DI_NORMAL, DrawIconEx, GetIconInfo, HICON, ICONINFO, ULW_ALPHA, UpdateLayeredWindow,
 };
 
 use crate::tray::wide;
@@ -51,8 +51,14 @@ impl Picture {
         }
     }
 
-    /// Draws a window's or tray icon into pixels of our own.
-    pub fn from_icon(icon: HICON, side: i32) -> Option<Self> {
+    pub fn width(&self) -> i32 {
+        self.size.0
+    }
+
+    /// Draws a tray icon into pixels of our own, at the size it was made.
+    /// Stretching it here would repeat pixels; `Canvas::picture` smooths.
+    pub fn from_icon(icon: HICON) -> Option<Self> {
+        let side = icon_side(icon)?;
         let canvas = Canvas::new(side, side)?;
         // SAFETY: a stale icon only makes this draw nothing.
         unsafe {
@@ -72,6 +78,29 @@ impl Picture {
             size: (side, side),
             pixels: pixels.into(),
         })
+    }
+}
+
+/// How many pixels across an icon is.
+fn icon_side(icon: HICON) -> Option<i32> {
+    // SAFETY: the structures are filled by the calls, and the two bitmaps that
+    // come back are ours to delete.
+    unsafe {
+        let mut info: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(icon, &mut info) == 0 {
+            return None;
+        }
+        // An old black and white icon has a mask only.
+        let bitmap = if info.hbmColor.is_null() {
+            info.hbmMask
+        } else {
+            info.hbmColor
+        };
+        let mut size: BITMAP = std::mem::zeroed();
+        let read = GetObjectW(bitmap, size_of::<BITMAP>() as i32, (&raw mut size).cast());
+        DeleteObject(info.hbmColor);
+        DeleteObject(info.hbmMask);
+        (read != 0 && size.bmWidth > 0).then_some(size.bmWidth)
     }
 }
 
@@ -326,6 +355,37 @@ impl Drop for Canvas {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bitmap);
             DeleteDC(self.dc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIcon, DestroyIcon};
+
+    use super::*;
+
+    #[test]
+    fn an_icon_is_read_at_its_own_size() {
+        start();
+        for side in [16, 20, 32, 48] {
+            let colour = vec![0xFFu8; (side * side * 4) as usize];
+            let mask = vec![0u8; (side * side / 8) as usize];
+            // SAFETY: both buffers cover an icon of this size; it is destroyed below.
+            unsafe {
+                let icon = CreateIcon(
+                    null_mut(),
+                    side,
+                    side,
+                    1,
+                    32,
+                    mask.as_ptr(),
+                    colour.as_ptr(),
+                );
+                let picture = Picture::from_icon(icon).unwrap();
+                assert_eq!(picture.width(), side);
+                DestroyIcon(icon);
+            }
         }
     }
 }

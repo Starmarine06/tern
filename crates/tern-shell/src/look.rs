@@ -1,4 +1,4 @@
-//! The colour and see-through level the user chose for the dock.
+//! What the user chose for the dock: its colour, size and so on.
 
 use std::path::PathBuf;
 
@@ -15,6 +15,8 @@ pub struct Look {
     pub opacity: u32,
     /// Percent of the full size.
     pub size: u32,
+    /// Whether the dock starts when the user signs in.
+    pub signin: bool,
 }
 
 impl Default for Look {
@@ -23,6 +25,7 @@ impl Default for Look {
             color: 0x22_1E_2E,
             opacity: 70,
             size: 75,
+            signin: true,
         }
     }
 }
@@ -51,6 +54,7 @@ impl Look {
                         look.size = percent.clamp(SIZES.0, SIZES.1);
                     }
                 }
+                "signin" => look.signin = value != "0",
                 _ => {}
             }
         }
@@ -73,8 +77,11 @@ impl Look {
         std::fs::write(
             file,
             format!(
-                "color={:06x}\nopacity={}\nsize={}\n",
-                self.color, self.opacity, self.size
+                "color={:06x}\nopacity={}\nsize={}\nsignin={}\n",
+                self.color,
+                self.opacity,
+                self.size,
+                u8::from(self.signin)
             ),
         )
     }
@@ -107,5 +114,7 @@ mod tests {
         assert_eq!(Look::default().ink(255), 0xFFFF_FFFF);
         assert_eq!(Look::parse(""), Look::default());
         assert_eq!(Look::parse("size=900").size, SIZES.1);
+        // On unless switched off.
+        assert!(Look::parse("").signin && !Look::parse("signin=0").signin);
     }
 }

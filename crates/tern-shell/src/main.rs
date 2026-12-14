@@ -5,10 +5,16 @@
 //!   tern-shell --tray [seconds]   show the notification area icons, clickable
 //!   tern-shell --dock [seconds]   the dock in place of the taskbar, until quit
 //!   tern-shell --quit             close a running dock
+//!
+//! It is built without a console of its own, so the dock can start at sign-in
+//! without a window appearing. From a terminal it still writes there.
+
+#![windows_subsystem = "windows"]
 
 mod dock;
 mod look;
 mod paint;
+mod signin;
 mod strip;
 mod taskbar;
 mod tray;
@@ -20,6 +26,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -73,7 +80,7 @@ fn run(seconds: u64) -> io::Result<()> {
     // Never hide anything without something in place to bring it back.
     start_watchdog()?;
     taskbar::hide()?;
-    println!("Taskbar hidden for {seconds} s. To get it back early, close this window.");
+    println!("Taskbar hidden for {seconds} s. `tern-shell --restore` brings it back early.");
     let end = Instant::now() + Duration::from_secs(seconds);
     let mut reshown = 0;
     while Instant::now() < end {
@@ -99,6 +106,8 @@ fn dock(seconds: Option<u64>) -> io::Result<()> {
     if another_copy_is_running() {
         return Err(io::Error::other("tern-shell is already running"));
     }
+    // At sign-in Explorer may not have made its taskbar yet.
+    taskbar::wait(Duration::from_secs(60));
     // Never hide anything without something in place to bring it back.
     start_watchdog()?;
     strip::sharp_text();
@@ -111,9 +120,14 @@ fn dock(seconds: Option<u64>) -> io::Result<()> {
 
 fn start(args: &[&str]) -> io::Result<()> {
     match args {
+        // The way out when something is wrong, so it must not come back by itself.
         ["--restore"] => {
             dock::quit();
-            taskbar::restore()
+            taskbar::restore()?;
+            signin::set(false)?;
+            let mut look = look::Look::load();
+            look.signin = false;
+            look.save()
         }
         ["--dock"] => dock(None),
         ["--dock", time] => dock(Some(seconds(time)?)),
@@ -131,6 +145,8 @@ fn start(args: &[&str]) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    // SAFETY: fails harmlessly when there is no terminal to write to.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match start(&args) {

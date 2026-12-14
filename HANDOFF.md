@@ -32,7 +32,9 @@ folder. The installed copy does not have it yet.
 
 ## Dock
 `tern-shell --dock` puts the dock in place of the taskbar. A copy is installed
-beside Tern in `%LOCALAPPDATA%\Programs\Tern`; it does not start at sign-in.
+beside Tern in `%LOCALAPPDATA%\Programs\Tern`. It starts at sign-in unless
+unticked in its menu (the `TernDock` value under the user's Run key); `--restore`
+also unticks it. Not yet checked across a real sign-out.
 Right-click the dock for colour, transparency, size and quit; the mouse wheel
 over it resizes. A tap of the Windows key opens Blinkseek. To get out: quit from
 the menu, `tern-shell --quit`, or `tern-shell --restore`. Killing it also brings

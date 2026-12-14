@@ -39,6 +39,7 @@ fn watch(pid: u32) -> io::Result<()> {
     if process.is_null() {
         return Err(io::Error::last_os_error());
     }
+    wait_for_earlier_watchdog();
     // Tells the parent it is now safe to hide anything.
     println!("ready");
     io::stdout().flush()?;
@@ -48,6 +49,20 @@ fn watch(pid: u32) -> io::Result<()> {
         CloseHandle(process);
     }
     taskbar::restore()
+}
+
+/// One watchdog at a time. Without this, the last run's can restore the taskbar
+/// after the next run has hidden it, and both bars then hold screen space.
+fn wait_for_earlier_watchdog() {
+    let name: Vec<u16> = "Local\\TernShellWatch\0".encode_utf16().collect();
+    // SAFETY: the name is null terminated. The mutex is deliberately held until
+    // this process ends, which passes it to the next.
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if !mutex.is_null() {
+            WaitForSingleObject(mutex, 30_000);
+        }
+    }
 }
 
 fn start_watchdog() -> io::Result<()> {

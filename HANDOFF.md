@@ -60,5 +60,10 @@ Store, and Search opens Windows' own. No Store listing was found on 14 Dec 2026;
 swap the search link in `dock.rs` for the product page once there is one. The
 releases on the Spotlight repository are the old 1.3.1, not Blinkseek 2.0.
 
+A restart could leave both bars holding screen space: the last run's watchdog
+restored the taskbar after the new dock had hidden it. A new watchdog now waits
+for the old one. To check: quit the dock, start it again the moment the process
+ends, and the work area should be short by the dock's height only.
+
 ## Not done
 See PARITY.md ("Needed") and SHELL-PLAN.md (taskbar, desktop, Start).

@@ -31,7 +31,8 @@ struct Columns {
     size_right: f32,
 }
 
-fn columns(rect: Rect) -> Columns {
+/// `wide` gives the third column room for a folder path.
+fn columns(rect: Rect, wide: bool) -> Columns {
     let size_right = rect.right() - 16.0;
     let mut edge = size_right - 90.0;
     let mut take = |wanted: bool, width: f32| {
@@ -40,8 +41,13 @@ fn columns(rect: Rect) -> Columns {
             (edge, width - 12.0)
         })
     };
-    let kind = take(rect.width() > 620.0, 110.0);
-    let modified = take(rect.width() > 420.0, 150.0);
+    let third = if wide {
+        (rect.width() * 0.34).max(160.0)
+    } else {
+        110.0
+    };
+    let kind = take(rect.width() > if wide { 520.0 } else { 620.0 }, third);
+    let modified = take(rect.width() > if wide { 720.0 } else { 420.0 }, 150.0);
     let start = rect.left() + 40.0;
     Columns {
         name: (start, edge - start - 12.0),
@@ -153,7 +159,7 @@ impl Files {
         let p = palette(ui.ctx());
         let size = vec2(ui.available_width(), 28.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let cols = columns(rect);
+        let cols = columns(rect, self.page() == Page::Search);
         let y = rect.center().y;
         let mut clicked = None;
         let mut title = |ui: &mut Ui, label: &str, left: f32, width: f32, by: Option<SortBy>| {
@@ -184,7 +190,12 @@ impl Files {
             title(ui, "Modified", x, w, Some(SortBy::Modified));
         }
         if let Some((x, w)) = cols.kind {
-            title(ui, "Type", x, w, None);
+            let label = if self.page() == Page::Search {
+                "Folder"
+            } else {
+                "Type"
+            };
+            title(ui, label, x, w, None);
         }
         title(ui, "Size", cols.size_right - 40.0, 56.0, Some(SortBy::Size));
         ui.painter()
@@ -203,8 +214,12 @@ impl Files {
             "Loading…"
         } else if self.failed {
             "This folder can't be opened"
-        } else if !self.filter.is_empty() {
-            "Nothing matches the filter"
+        } else if self.page() == Page::Search {
+            if self.searcher.running {
+                "Searching…"
+            } else {
+                "Nothing found"
+            }
         } else {
             match self.page() {
                 Page::Home => "Files you open will show up here",
@@ -275,6 +290,7 @@ impl Files {
                 self.shown.iter().position(|&i| i == lead)
             })
             .flatten();
+        let searching = self.page() == Page::Search;
         let mut opened = None;
         let mut rename_done = None;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -303,6 +319,7 @@ impl Files {
                         selected,
                         faded,
                         named: renaming.is_none(),
+                        searching,
                     };
                     let name_end = row(ui, rect, &response, entry, look, p);
                     if let Some(renaming) = renaming {
@@ -342,11 +359,13 @@ struct Look {
     faded: bool,
     /// False while the rename box stands where the name would be.
     named: bool,
+    /// Show where each result lives instead of its type.
+    searching: bool,
 }
 
 /// `Some(true)` to apply the new name, `Some(false)` to drop it.
 fn rename_box(ui: &mut Ui, rect: Rect, renaming: &mut Renaming, folder: bool) -> Option<bool> {
-    let cols = columns(rect);
+    let cols = columns(rect, false);
     let area = Rect::from_min_size(
         pos2(cols.name.0 - 6.0, rect.top() + 3.0),
         vec2(cols.name.1 + 6.0, rect.height() - 6.0),
@@ -386,7 +405,7 @@ fn row(ui: &Ui, rect: Rect, response: &Response, entry: &Entry, look: Look, p: P
     highlight(ui, rect.shrink2(vec2(0.0, 1.0)), response, look.selected, p);
     let name = file_name(&entry.name);
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, look.selected, name));
-    let cols = columns(rect);
+    let cols = columns(rect, look.searching);
     let y = rect.center().y;
     let fade = if look.faded { 0.55 } else { 1.0 };
     let (symbol, color) = kind_icon(entry.kind(), p);
@@ -408,7 +427,11 @@ fn row(ui: &Ui, rect: Rect, response: &Response, entry: &Entry, look: Look, p: P
         text(ui, pos2(x, y), w, &value, 13.0, p.muted);
     }
     if let Some((x, w)) = cols.kind {
-        text(ui, pos2(x, y), w, &entry.type_label(), 13.0, p.muted);
+        let value = match std::path::Path::new(&entry.name).parent() {
+            Some(folder) if look.searching => folder.display().to_string(),
+            _ => entry.type_label(),
+        };
+        text(ui, pos2(x, y), w, &value, 13.0, p.muted);
     }
     if !entry.is_dir {
         let at = pos2(cols.size_right, y);

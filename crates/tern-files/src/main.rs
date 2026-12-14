@@ -7,6 +7,7 @@ mod list;
 mod pages;
 mod places;
 mod preview;
+mod search;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,8 @@ enum Page {
     Home,
     Gallery,
     Settings,
+    /// Results for what is typed in the search box.
+    Search,
 }
 
 struct Renaming {
@@ -63,7 +66,8 @@ struct Files {
     forward: Vec<PathBuf>,
     entries: Vec<Entry>,
     shown: Vec<usize>,
-    filter: String,
+    query: String,
+    searcher: search::Searcher,
     sort_by: SortBy,
     ascending: bool,
     selection: Selection,
@@ -131,6 +135,10 @@ impl Files {
             ctx2.request_repaint();
         });
         let wake = ctx.clone();
+        let index_file = settings_file.as_ref().and_then(|_| {
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+            Some(local.join("Tern\\index.bin"))
+        });
         let mut app = Self {
             path_text: String::new(),
             editing_path: false,
@@ -140,7 +148,8 @@ impl Files {
             forward: Vec::new(),
             entries: Vec::new(),
             shown: Vec::new(),
-            filter: String::new(),
+            query: String::new(),
+            searcher: search::Searcher::new(places::fixed_roots(), index_file),
             sort_by: SortBy::Name,
             ascending: true,
             selection: Selection::default(),
@@ -184,6 +193,9 @@ impl Files {
     }
 
     fn page(&self) -> Page {
+        if tern_core::search::Query::parse(&self.query).is_some() {
+            return Page::Search;
+        }
         match self.dir.to_str() {
             Some(HOME) => Page::Home,
             Some(GALLERY) => Page::Gallery,
@@ -199,6 +211,9 @@ impl Files {
 
     /// Reads the page on another thread so a slow drive never freezes the window.
     fn read(&mut self, ctx: &egui::Context) {
+        if self.page() == Page::Search {
+            return self.run_search(ctx);
+        }
         let (tx, rx) = channel();
         let (target, page, ctx2) = (self.dir.clone(), self.page(), ctx.clone());
         std::thread::spawn(move || {
@@ -212,7 +227,8 @@ impl Files {
                 Page::Gallery => Ok(dirs::picture_dir()
                     .map(|root| tern_core::media(&root, 5000))
                     .unwrap_or_default()),
-                Page::Settings => Ok(Vec::new()),
+                // Searches run elsewhere.
+                Page::Settings | Page::Search => Ok(Vec::new()),
             };
             // Fails only if the user already moved on to another folder.
             let _ = tx.send((result, start.elapsed()));
@@ -233,7 +249,8 @@ impl Files {
         self.renaming = None;
         self.popup = None;
         self.band = None;
-        self.filter.clear();
+        self.query.clear();
+        self.searcher.stop();
         self.typed.0.clear();
         self.editing_path = false;
         self.failed = false;
@@ -342,7 +359,9 @@ impl Files {
     fn refresh_view(&mut self) {
         self.message = None;
         let hidden = self.settings.show_hidden;
-        self.shown = tern_core::visible(&self.entries, &self.filter, hidden);
+        // Search has already applied the setting.
+        let hidden = hidden || self.page() == Page::Search;
+        self.shown = tern_core::visible(&self.entries, hidden);
         self.selection.retain(&self.shown);
     }
 
@@ -378,6 +397,7 @@ impl Files {
         }
         self.receive_jobs(ctx);
         self.receive_drops(ctx);
+        self.receive_search(ctx);
         self.receive_listing();
         self.receive_pictures(ctx);
 
@@ -475,6 +495,7 @@ impl Files {
                 Page::Home => self.home_page(ui),
                 Page::Gallery => self.gallery_page(ui),
                 Page::Settings => self.settings_page(ui),
+                Page::Search => self.search_page(ui),
             });
         self.context_popup(&ctx);
         self.publish_zones(&ctx);

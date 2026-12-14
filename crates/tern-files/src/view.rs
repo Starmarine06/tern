@@ -224,6 +224,7 @@ impl Files {
             Page::Home => Some("Home"),
             Page::Gallery => Some("Gallery"),
             Page::Settings => Some("Settings"),
+            Page::Search => Some("Search results"),
         };
         if let Some(title) = title {
             bar.label(title);
@@ -296,16 +297,40 @@ impl Files {
             p.muted,
         );
         let area = Rect::from_min_max(rect.min + vec2(30.0, 5.0), rect.max - vec2(8.0, 5.0));
-        let edit = egui::TextEdit::singleline(&mut self.filter)
+        let hint = if self.folder().is_some() {
+            "Search here and below"
+        } else {
+            "Search your PC"
+        };
+        let edit = egui::TextEdit::singleline(&mut self.query)
             .frame(egui::Frame::NONE)
-            .hint_text("Filter this folder")
+            .hint_text(hint)
             .desired_width(area.width());
         let edit = ui.put(area, edit);
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        let wanted = ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                || i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)
+        });
+        if wanted {
             edit.request_focus();
         }
+        let ctx = ui.ctx().clone();
+        // Indexing starts as soon as the box is used, so it is ready sooner.
+        if edit.gained_focus() {
+            self.searcher.prepare(&ctx);
+        }
         if edit.changed() {
-            self.refresh_view();
+            self.query_changed(&ctx);
+        }
+        // Enter or the down arrow moves on to the results.
+        let onward =
+            ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown));
+        if edit.lost_focus()
+            && onward
+            && self.selection.is_empty()
+            && let Some(&first) = self.shown.first()
+        {
+            self.selection.only(first);
         }
     }
 

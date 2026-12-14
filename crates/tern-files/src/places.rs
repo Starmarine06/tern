@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use tern_ui::icon;
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+};
 
 pub struct Place {
     pub icon: &'static str,
@@ -39,6 +41,24 @@ pub fn folders() -> Vec<Place> {
         })
     })
     .collect()
+}
+
+/// Internal drives, which are what search indexes. Network and removable drives
+/// are left out: they are slow and come and go.
+pub fn fixed_roots() -> Vec<PathBuf> {
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: takes no arguments and returns a bit mask.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| format!("{}:\\", char::from(b'A' + bit)))
+        .filter(|root| {
+            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide` is null terminated.
+            unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_FIXED }
+        })
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Can stall on a dead network drive, so call it off the UI thread.

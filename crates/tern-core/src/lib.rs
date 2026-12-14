@@ -1,6 +1,7 @@
 //! Folder listing, sorting and filtering, with no UI code.
 
 pub mod fastcopy;
+pub mod search;
 mod select;
 
 use std::cmp::Ordering;
@@ -49,23 +50,7 @@ impl Entry {
     }
 
     pub fn kind(&self) -> Kind {
-        if self.is_dir {
-            return Kind::Folder;
-        }
-        match self.extension().unwrap_or_default() {
-            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "heic" => {
-                Kind::Picture
-            }
-            "mp4" | "mkv" | "mov" | "avi" | "webm" => Kind::Video,
-            "mp3" | "wav" | "flac" | "ogg" | "m4a" => Kind::Music,
-            "zip" | "7z" | "rar" | "gz" | "tar" | "iso" => Kind::Archive,
-            "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "cs" | "java" | "go" | "json"
-            | "toml" | "html" | "css" | "ps1" | "sh" => Kind::Code,
-            "exe" | "msi" | "bat" | "cmd" | "lnk" | "appx" | "msix" => Kind::App,
-            "txt" | "md" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "csv"
-            | "log" => Kind::Document,
-            _ => Kind::Other,
-        }
+        kind_of(&self.key, self.is_dir)
     }
 
     pub fn type_label(&self) -> String {
@@ -74,6 +59,30 @@ impl Entry {
             (false, Some(ext)) => format!("{} file", ext.to_uppercase()),
             (false, None) => "File".into(),
         }
+    }
+}
+
+/// The kind of a file, from its lowercased name.
+pub fn kind_of(name: &str, is_dir: bool) -> Kind {
+    if is_dir {
+        return Kind::Folder;
+    }
+    let extension = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext,
+        _ => "",
+    };
+    match extension {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "heic" => Kind::Picture,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => Kind::Video,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" => Kind::Music,
+        "zip" | "7z" | "rar" | "gz" | "tar" | "iso" => Kind::Archive,
+        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "cs" | "java" | "go" | "json" | "toml"
+        | "html" | "css" | "ps1" | "sh" => Kind::Code,
+        "exe" | "msi" | "bat" | "cmd" | "lnk" | "appx" | "msix" => Kind::App,
+        "txt" | "md" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "csv" | "log" => {
+            Kind::Document
+        }
+        _ => Kind::Other,
     }
 }
 
@@ -170,14 +179,10 @@ pub fn sort(entries: &mut [Entry], by: SortBy, ascending: bool) {
     });
 }
 
-/// Indices of the entries to show for a filter string.
-pub fn visible(entries: &[Entry], filter: &str, show_hidden: bool) -> Vec<usize> {
-    let needle = filter.to_lowercase();
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| (show_hidden || !e.hidden) && e.key.contains(&needle))
-        .map(|(i, _)| i)
+/// Indices of the entries to show.
+pub fn visible(entries: &[Entry], show_hidden: bool) -> Vec<usize> {
+    (0..entries.len())
+        .filter(|&i| show_hidden || !entries[i].hidden)
         .collect()
 }
 
@@ -251,11 +256,11 @@ mod tests {
     }
 
     #[test]
-    fn filter_ignores_case_and_respects_hidden() {
-        let mut list = vec![entry("Report.PDF", false, 1), entry("secret.pdf", false, 1)];
+    fn hidden_entries_are_left_out_unless_asked_for() {
+        let mut list = vec![entry("a", false, 1), entry("b", false, 1)];
         list[1].hidden = true;
-        assert_eq!(visible(&list, "pdf", false), [0]);
-        assert_eq!(visible(&list, "PDF", true), [0, 1]);
+        assert_eq!(visible(&list, false), [0]);
+        assert_eq!(visible(&list, true), [0, 1]);
     }
 
     #[test]

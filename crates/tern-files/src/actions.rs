@@ -261,7 +261,6 @@ impl Files {
             ("New text document", ".txt")
         };
         let name = tern_core::unique_name(&self.entries, stem, extension);
-        self.filter.clear();
         self.rename_after = true;
         let op = if folder {
             Op::NewFolder { parent, name }
@@ -356,7 +355,6 @@ impl Files {
         if names.is_empty() {
             self.changed.store(true, Ordering::Relaxed);
         } else {
-            self.filter.clear();
             self.select_after = names;
             self.read(ctx);
         }

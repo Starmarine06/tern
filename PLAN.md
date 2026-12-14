@@ -15,7 +15,10 @@ Complaints it has to fix: slow, bad search, dated layout, missing power tools.
    Also done: drag and drop, undo/redo, drag-select, preview, own menu, Home, Gallery,
    Settings, fast copy (3000 x 4 KB: 1.8 s against Windows' 9.5 s).
    Still to do: see PARITY.md (file icons, views, search, tabs).
-4. Search: whole-drive index from the NTFS file table and change journal (needs admin once).
+4. Search. Done without admin: a name index built by walking the drives, saved to
+   %LOCALAPPDATA%\\Tern\\index.bin. 2.9M items: first build 606 s (cold disk), 10 s warm,
+   load 70 ms, 98 MB, queries 16-75 ms. Possible later: read the NTFS file table (needs
+   admin) to cut the first build.
 5. Power tools: bulk rename, folder sizes.
 6. Taskbar and launcher, running beside Explorer.
 7. Tray, hide desktop icons, Win-key shortcuts.

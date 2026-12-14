@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
-use crate::Files;
+use crate::{Files, Page};
 
 /// Rows moved by Page Up and Page Down.
 const PAGE: isize = 15;
@@ -77,6 +77,9 @@ impl Files {
         if pressed(Modifiers::ALT, Key::P) {
             self.settings.preview = !self.settings.preview;
             self.save_settings();
+        }
+        if self.page() == Page::Search && pressed(Modifiers::NONE, Key::Escape) {
+            self.clear_search(ctx);
         }
         // Leave the other keys alone while a text box has focus.
         if ctx.egui_wants_keyboard_input() || self.renaming.is_some() {

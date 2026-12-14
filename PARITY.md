@@ -5,7 +5,8 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 ## Done
 - Browse, back, forward, up, breadcrumbs, typed paths, sidebar folders and drives
 - Home (folders, drives, recent files), Gallery, Settings
-- Sort by name, date and size; filter the current folder; show hidden files
+- Sort by name, date and size; show hidden files
+- Search by name in this folder and below, or the whole PC, with ext: and kind: filters
 - Select with Ctrl, Shift, Ctrl+A, arrows, and by dragging a rectangle
 - Type a name to jump to it
 - Cut, copy, paste (shared clipboard with Explorer); the pasted items end up selected
@@ -27,7 +28,7 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 ## Needed before it can replace Explorer
 - Real file icons in the list, and thumbnail views for any folder
 - Icon, list and tile views
-- Search inside subfolders
+- Search inside file contents, and by size or date
 - This PC, Recycle Bin, network locations, phones and cameras
 - Zip files opened like folders
 - Tabs

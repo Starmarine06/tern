@@ -163,9 +163,15 @@ fn creates_renames_and_deletes_from_the_keyboard() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.step();
     assert_eq!(harness.state().1.selected_paths().len(), 2);
-    harness.state_mut().1.filter = "keep".into();
-    harness.state_mut().1.refresh_view();
-    assert_eq!(harness.state().1.selected_paths(), [root.join("keep.txt")]);
+    let files = &mut harness.state_mut().1;
+    let other = files
+        .entries
+        .iter()
+        .position(|e| e.name != "keep.txt")
+        .unwrap();
+    files.entries[other].hidden = true;
+    files.refresh_view();
+    assert_eq!(files.selected_paths(), [root.join("keep.txt")]);
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -387,5 +393,64 @@ fn our_menu_opens_acts_and_closes_and_every_page_draws() {
     for dir in [HOME, GALLERY, SETTINGS] {
         assert!(!std::path::Path::new(dir).exists());
     }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn typing_in_the_search_box_finds_files_below_and_escape_returns() {
+    let root = std::env::temp_dir().join(format!("tern-ui-search-{}", std::process::id()));
+    fs::create_dir_all(root.join("deep/er")).unwrap();
+    fs::write(root.join("top.txt"), "t").unwrap();
+    fs::write(root.join("deep/er/needle.txt"), "n").unwrap();
+    let mut harness = open_in(&root);
+    // Never let a test index the real drives.
+    harness.state_mut().1.searcher.roots = vec![root.clone()];
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.step();
+    harness.step();
+    harness.event(egui::Event::Text("needle".into()));
+    wait_for(&mut harness, |f| {
+        !f.searcher.running && f.entries.len() == 1
+    });
+    assert_eq!(harness.state().1.page(), Page::Search);
+    assert!(
+        harness.state().1.folder().is_none(),
+        "no paste into results"
+    );
+
+    // A file made after indexing is still found.
+    fs::write(root.join("deep/needle two.txt"), "n").unwrap();
+    wait_for(&mut harness, |f| !f.searcher.running);
+    for _ in 0..100 {
+        harness.key_press(Key::F5);
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+        harness.step();
+        if harness.state().1.entries.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(harness.state().1.entries.len(), 2);
+
+    // Commands act on the real files, and the results follow.
+    harness.key_press(Key::Enter);
+    harness.step();
+    let first = harness.state().1.selected_paths();
+    assert_eq!(
+        first.len(),
+        1,
+        "Enter moves from the box to the first result"
+    );
+    harness.key_press(Key::Delete);
+    wait_for(&mut harness, |f| {
+        f.busy == 0 && !f.searcher.running && f.entries.len() == 1
+    });
+    assert!(!first[0].exists());
+
+    harness.key_press(Key::Escape);
+    settle(&mut harness);
+    wait_for(&mut harness, |f| names(f) == ["deep", "top.txt"]);
+    assert_eq!(harness.state().1.page(), Page::Folder);
     fs::remove_dir_all(&root).unwrap();
 }

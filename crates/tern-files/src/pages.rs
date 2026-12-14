@@ -69,6 +69,32 @@ impl Files {
         }
     }
 
+    pub fn search_page(&mut self, ui: &mut Ui) {
+        let p = palette(ui.ctx());
+        let in_folder = !self.dir.to_string_lossy().starts_with("::");
+        ui.horizontal(|ui| {
+            if in_folder {
+                let name = self.dir.file_name().unwrap_or(self.dir.as_os_str());
+                let here = format!("In {}", name.to_string_lossy());
+                let mut everywhere = self.searcher.everywhere;
+                ui.selectable_value(&mut everywhere, false, here);
+                ui.selectable_value(&mut everywhere, true, "Everywhere");
+                if everywhere != self.searcher.everywhere {
+                    self.searcher.everywhere = everywhere;
+                    let ctx = ui.ctx().clone();
+                    self.query_changed(&ctx);
+                }
+            }
+            ui.add_space(8.0);
+            if self.searcher.running {
+                ui.spinner();
+            }
+            let status = self.searcher.status();
+            ui.label(egui::RichText::new(status).small().color(p.muted));
+        });
+        self.folder_page(ui);
+    }
+
     pub fn home_page(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let heading = |ui: &mut Ui, title: &str| {

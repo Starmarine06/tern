@@ -65,5 +65,11 @@ restored the taskbar after the new dock had hidden it. A new watchdog now waits
 for the old one. To check: quit the dock, start it again the moment the process
 ends, and the work area should be short by the dock's height only.
 
+Window previews (`preview.rs`) are their own window, since the dock's
+see-through ones can't hold DWM thumbnails. They open after 0.4 s on an icon. A
+minimised window shows the program's icon. Checked: opening, the close button,
+and restoring a minimised window by clicking. Not checked: several windows of
+one program side by side.
+
 ## Not done
 See PARITY.md ("Needed") and SHELL-PLAN.md (taskbar, desktop, Start).

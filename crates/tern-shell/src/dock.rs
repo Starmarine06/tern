@@ -36,7 +36,7 @@ use crate::look::{CLEAREST, Look, SIZES};
 use crate::motion;
 use crate::paint::{Area, Canvas, Picture};
 use crate::tray::{self, SEEN, Update};
-use crate::{signin, strip, taskbar};
+use crate::{preview, signin, strip, taskbar};
 
 const CLASS: &str = "TernDock";
 /// The title of the main window, by which `--quit` finds it.
@@ -83,12 +83,12 @@ fn at_percent(size: i32, percent: u32) -> i32 {
 }
 
 /// A length on screen, following both Windows' scaling and the user's size.
-fn scaled(size: i32) -> i32 {
+pub fn scaled(size: i32) -> i32 {
     at_percent(size, SIZE.load(Ordering::Relaxed))
 }
 
 /// Text stops shrinking before it gets hard to read.
-fn lettering(size: i32) -> i32 {
+pub fn lettering(size: i32) -> i32 {
     at_percent(size, SIZE.load(Ordering::Relaxed).max(85))
 }
 
@@ -447,7 +447,8 @@ impl Dock {
                         };
                         canvas.fill(dot, scaled(2), color);
                     }
-                    if lit {
+                    // Its windows, when on show, say what it is.
+                    if lit && preview::shown().as_ref() != Some(&app.key) {
                         name = Some((picture, app.name));
                     }
                 }
@@ -515,6 +516,61 @@ impl Dock {
             }
         }
         resting != target || self.level != target || !self.hopping.is_empty() || opening
+    }
+
+    /// What to show for a program's open windows, and where.
+    fn preview_of(&mut self, key: &str) -> Option<preview::Request> {
+        let n = self.apps.iter().position(|a| a.key == key)?;
+        let app = self.apps[n].clone();
+        if app.windows.is_empty() {
+            return None;
+        }
+        let (area, _) = *self.hits[BAR].iter().find(|(_, t)| *t == Target::App(n))?;
+        let mut bar = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: fills the rectangle for our own window.
+        unsafe { GetWindowRect(self.windows[BAR] as HWND, &mut bar) };
+        let top = screen().bottom - scaled(GAP) - scaled(HEIGHT);
+        Some(preview::Request {
+            key: app.key.clone(),
+            icon: self.app_picture(&app),
+            windows: app.windows,
+            middle: bar.left + area.x + area.w / 2,
+            // Clear of the tallest a grown icon reaches.
+            bottom: top - scaled(16),
+            look: self.look,
+        })
+    }
+
+    /// Opens, updates or closes the window previews. Returns what to show, for
+    /// the caller to do once the dock is no longer borrowed.
+    fn peek(&mut self, changed: bool) -> Option<Option<preview::Request>> {
+        if self.hidden || self.panel {
+            return preview::shown().map(|_| None);
+        }
+        let over = if preview::under_pointer() {
+            preview::Over::Preview
+        } else {
+            match self.hover {
+                Some((BAR, Target::App(n))) => self
+                    .apps
+                    .get(n)
+                    .filter(|a| !a.windows.is_empty())
+                    .map_or(preview::Over::Elsewhere, |a| preview::Over::Icon(&a.key)),
+                _ => preview::Over::Elsewhere,
+            }
+        };
+        match preview::step(over) {
+            preview::Step::Show(key) => Some(self.preview_of(&key)),
+            preview::Step::Hide => Some(None),
+            // A window may have closed, or changed its title.
+            preview::Step::Keep if changed => preview::shown().map(|key| self.preview_of(&key)),
+            preview::Step::Keep => None,
+        }
     }
 
     /// Starts the frame timer if it isn't running.
@@ -1041,6 +1097,7 @@ fn left_click(target: Target) {
             else {
                 return;
             };
+            preview::dismiss(Some(app.key.clone()));
             let handles: Vec<isize> = app.windows.iter().map(|w| w.0).collect();
             match handles.iter().position(|&h| h == front) {
                 // Each click moves on to the program's next window.
@@ -1073,6 +1130,7 @@ fn right_click(owner: HWND, target: Target) {
     let Some(app) = DOCK.with_borrow(|d| d.apps.get(n).cloned()) else {
         return;
     };
+    preview::dismiss(Some(app.key.clone()));
     let mut lines = Vec::new();
     if app.link.is_some() {
         lines.push((1, format!("Open {}", app.name)));
@@ -1128,7 +1186,7 @@ fn tick() {
     if ASK_FOR_ICONS.contains(&DOCK.with_borrow(|d| d.ticks)) {
         ask_for_icons();
     }
-    DOCK.with_borrow_mut(|d| {
+    let peek = DOCK.with_borrow_mut(|d| {
         d.ticks = d.ticks.wrapping_add(1);
         let mut changed = SEEN.with_borrow_mut(|seen| std::mem::take(&mut seen.changed));
         if d.ticks.is_multiple_of(4) {
@@ -1150,10 +1208,20 @@ fn tick() {
             }
             changed = true;
         }
+        let peek = d.peek(changed);
         if changed {
             d.draw();
         }
+        peek
     });
+    if let Some(wanted) = peek {
+        match wanted {
+            Some(request) => preview::show(request),
+            None => preview::hide(),
+        }
+        // The name over the icon gives way to the windows.
+        DOCK.with_borrow_mut(Dock::draw);
+    }
 }
 
 fn clicked_outside(mine: &[isize; 2]) -> bool {
@@ -1337,6 +1405,7 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
     // Before our tray window exists, so Explorer hears this directly.
     reserve(windows[BAR], true);
     let tray_window = tray::open()?;
+    preview::create()?;
     DOCK.with_borrow_mut(|d| {
         d.windows = windows.map(|w| w as isize);
         d.tray_window = tray_window as isize;
@@ -1362,6 +1431,7 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
             DispatchMessageW(&message);
         }
     }
+    preview::destroy();
     tray::lower(tray_window);
     reserve(windows[BAR], false);
     tray::set_anchor(None);

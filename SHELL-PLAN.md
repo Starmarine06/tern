@@ -69,4 +69,5 @@ Done when: pressing Win and typing three letters opens the right thing faster th
 
 ## Before release
 
+- [ ] Pin and unpin things on the dock. Today it only copies the Windows taskbar's pins.
 - [ ] Install Blinkseek from the latest Spotlight release when it is missing. Waiting for a release that holds Blinkseek 2.0.0 or later, as `BlinkseekSetup.exe`, installing into `%LOCALAPPDATA%\Programs\Blinkseek`. Ask before running it, check its SHA-256 against the one GitHub publishes, and ignore versions below 2.0.0.

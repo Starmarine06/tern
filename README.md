@@ -20,12 +20,14 @@ not.
 - Takes the taskbar's place at the bottom of the screen, centred
 - Pinned and running apps, tray icons, network, volume, battery and clock
 - Icons that grow under the pointer
+- Live previews of a program's windows when you rest on its icon; click one to
+  switch to it, or close it there
 - Your choice of colour, transparency and size (right-click the dock)
 - A tap of the Windows key opens [Blinkseek](https://github.com/Starmarine06/Spotlight)
   if it is installed, or Windows Search if not
 
-It does not yet show window previews, notifications or a language switcher, and
-it uses the main monitor only.
+It does not yet show notifications or a language switcher, and it uses the main
+monitor only.
 
 ## Build and run
 

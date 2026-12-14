@@ -5,9 +5,9 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush,
-    GetObjectW, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    GetObjectW, HBITMAP, HDC, HGDIOBJ, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::Graphics::GdiPlus::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -306,6 +306,15 @@ impl Canvas {
         used.Width.ceil() as i32
     }
 
+    /// Copies what has been drawn, for an ordinary window painting itself.
+    pub fn copy_to(&self, dc: HDC) {
+        // SAFETY: both hold the bitmap for the length of the call.
+        unsafe {
+            GdiFlush();
+            BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
+        }
+    }
+
     /// Puts the picture on a layered window at this place on the screen.
     pub fn show(&self, window: HWND, x: i32, y: i32) {
         self.show_faded(window, x, y, 255);
@@ -353,6 +362,7 @@ unsafe fn with_font(face: &str, size: i32, draw: impl FnOnce(*mut GpFont, *mut G
         GdipCreateFont(family, size as f32, FontStyleRegular, UnitPixel, &mut font);
         GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut format);
         GdipSetStringFormatAlign(format, StringAlignmentCenter);
+        GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
         GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
         draw(font, format);
         GdipDeleteStringFormat(format);

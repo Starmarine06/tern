@@ -15,6 +15,7 @@ mod dock;
 mod look;
 mod motion;
 mod paint;
+mod preview;
 mod signin;
 mod strip;
 mod taskbar;

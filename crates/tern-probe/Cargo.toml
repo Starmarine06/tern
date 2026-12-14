@@ -1,0 +1,11 @@
+[package]
+name = "tern-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+open = "5.4.5"
+rfd = "0.18.0"
+tern-ui = { version = "0.1.0", path = "../tern-ui" }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader"] }

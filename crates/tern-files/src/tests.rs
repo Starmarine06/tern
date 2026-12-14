@@ -1,0 +1,391 @@
+//! Drives the real window contents headlessly: clicks and key presses.
+
+use std::fs;
+use std::time::Duration;
+
+use eframe::egui::{self, Context, Key, Modifiers};
+use egui_kittest::{Harness, kittest::Queryable};
+use tern_core::SortBy;
+
+use crate::settings::Settings;
+use crate::{Files, GALLERY, HOME, Page, SETTINGS};
+
+fn settle(harness: &mut Harness<'_, (bool, Files)>) {
+    for _ in 0..200 {
+        harness.step();
+        if harness.state().1.loading.is_none() {
+            harness.step();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("folder never finished loading");
+}
+
+#[test]
+fn clicking_and_keys_move_between_folders() {
+    let root = std::env::temp_dir().join(format!("tern-ui-test-{}", std::process::id()));
+    fs::create_dir_all(root.join("photos")).unwrap();
+    fs::write(root.join("notes.txt"), "hi").unwrap();
+
+    let mut harness = Harness::builder()
+        .with_size([1000.0, 600.0])
+        .build_ui_state(
+            |ui, (installed, app): &mut (bool, Files)| {
+                // Fonts apply from the next frame, so the first one only installs them.
+                if std::mem::replace(installed, true) {
+                    app.show(ui);
+                } else {
+                    tern_ui::install(ui.ctx());
+                }
+            },
+            (
+                false,
+                Files::new(root.clone(), Settings::default(), None, &Context::default()),
+            ),
+        );
+    settle(&mut harness);
+    assert_eq!(harness.state().1.shown.len(), 2);
+
+    harness.get_by_label("photos").click();
+    harness.step();
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root.join("photos"));
+
+    harness.get_by_label("Back").click();
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root);
+
+    harness.get_by_label("Forward").click();
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root.join("photos"));
+
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root);
+
+    harness.get_by_label("Size").click();
+    harness.step();
+    assert_eq!(harness.state().1.sort_by, SortBy::Size);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+fn open_in(root: &std::path::Path) -> Harness<'static, (bool, Files)> {
+    let mut files = Files::new(
+        root.to_path_buf(),
+        Settings::default(),
+        None,
+        &Context::default(),
+    );
+    files.quiet = true;
+    let mut harness = Harness::builder()
+        .with_size([1000.0, 600.0])
+        .build_ui_state(
+            |ui, (installed, app): &mut (bool, Files)| {
+                if std::mem::replace(installed, true) {
+                    app.show(ui);
+                } else {
+                    tern_ui::install(ui.ctx());
+                }
+            },
+            (false, files),
+        );
+    settle(&mut harness);
+    harness
+}
+
+/// Steps until the folder on disk and then the window catch up.
+fn wait_for(harness: &mut Harness<'_, (bool, Files)>, done: impl Fn(&Files) -> bool) {
+    for _ in 0..600 {
+        harness.step();
+        if done(&harness.state().1) {
+            harness.step();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!(
+        "the change never showed up: {:?}",
+        harness.state().1.message
+    );
+}
+
+fn names(files: &Files) -> Vec<&str> {
+    files
+        .shown
+        .iter()
+        .map(|&i| files.entries[i].name.as_str())
+        .collect()
+}
+
+#[test]
+fn creates_renames_and_deletes_from_the_keyboard() {
+    let root = std::env::temp_dir().join(format!("tern-ui-ops-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("keep.txt"), "k").unwrap();
+    let mut harness = open_in(&root);
+
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    wait_for(&mut harness, |f| f.renaming.is_some());
+    assert!(root.join("New folder").is_dir());
+
+    // Type over the selected name and press Enter.
+    harness.step();
+    harness.event(egui::Event::Text("Photos".into()));
+    harness.step();
+    harness.key_press(Key::Enter);
+    wait_for(&mut harness, |f| names(f) == ["Photos", "keep.txt"]);
+    assert!(root.join("Photos").is_dir());
+
+    // Something another program creates appears without a manual refresh.
+    fs::write(root.join("outside.txt"), "o").unwrap();
+    wait_for(&mut harness, |f| names(f).contains(&"outside.txt"));
+
+    harness.get_by_label("outside.txt").click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    wait_for(&mut harness, |f| !names(f).contains(&"outside.txt"));
+    assert!(!root.join("outside.txt").exists());
+    assert!(root.join("keep.txt").exists());
+
+    // Shift+Delete arrives as "cut" and must remove the file for good.
+    fs::write(root.join("junk.txt"), "j").unwrap();
+    wait_for(&mut harness, |f| names(f).contains(&"junk.txt"));
+    harness.get_by_label("junk.txt").click();
+    harness.step();
+    harness.event_modifiers(egui::Event::Cut, Modifiers::SHIFT);
+    wait_for(&mut harness, |f| !names(f).contains(&"junk.txt"));
+    assert!(!root.join("junk.txt").exists());
+
+    // A filtered-out row must drop out of the selection before any command.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.step();
+    assert_eq!(harness.state().1.selected_paths().len(), 2);
+    harness.state_mut().1.filter = "keep".into();
+    harness.state_mut().1.refresh_view();
+    assert_eq!(harness.state().1.selected_paths(), [root.join("keep.txt")]);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Uses the real clipboard, so it only runs when asked.
+#[test]
+#[ignore = "overwrites the clipboard"]
+fn copies_and_pastes_with_the_keyboard() {
+    let root = std::env::temp_dir().join(format!("tern-ui-paste-{}", std::process::id()));
+    fs::create_dir_all(root.join("target")).unwrap();
+    fs::write(root.join("doc.txt"), "d").unwrap();
+    let mut harness = open_in(&root);
+    let paste = |harness: &mut Harness<'_, (bool, Files)>| {
+        let release = egui::Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        harness.event_modifiers(release, Modifiers::COMMAND);
+        harness.step();
+    };
+
+    harness.get_by_label("doc.txt").click();
+    harness.step();
+    harness.event(egui::Event::Cut);
+    harness.step();
+    harness.get_by_label("target").click();
+    harness.step();
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    // Something already there, so "selected" has to mean the pasted file.
+    fs::write(root.join("target/other.txt"), "o").unwrap();
+    wait_for(&mut harness, |f| names(f) == ["other.txt"]);
+    paste(&mut harness);
+    wait_for(&mut harness, |f| names(f) == ["doc.txt", "other.txt"]);
+    assert!(root.join("target/doc.txt").exists() && !root.join("doc.txt").exists());
+    wait_for(&mut harness, |f| {
+        f.selected_paths() == [f.dir.join("doc.txt")]
+    });
+
+    // Pasting a copy beside itself selects the new "- Copy" file, not the original.
+    harness.event(egui::Event::Copy);
+    harness.step();
+    paste(&mut harness);
+    wait_for(&mut harness, |f| {
+        let chosen = f.selected_paths();
+        f.busy == 0 && chosen.len() == 1 && chosen[0] != f.dir.join("doc.txt")
+    });
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn undo_and_redo_from_the_keyboard() {
+    let root = std::env::temp_dir().join(format!("tern-ui-undo-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), "a").unwrap();
+    let mut harness = open_in(&root);
+
+    harness.get_by_label("a.txt").click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    wait_for(&mut harness, |f| f.busy == 0 && f.shown.is_empty());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    wait_for(&mut harness, |f| f.busy == 0 && names(f) == ["a.txt"]);
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a");
+    wait_for(&mut harness, |f| f.selection.len() == 1);
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    wait_for(&mut harness, |f| f.busy == 0 && f.shown.is_empty());
+    assert!(!root.join("a.txt").exists());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    wait_for(&mut harness, |f| f.busy == 0 && names(f) == ["a.txt"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dragging_selects_from_blank_space_and_carries_files_by_name() {
+    let root = std::env::temp_dir().join(format!("tern-ui-band-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(root.join(name), "x").unwrap();
+    }
+    let mut harness = open_in(&root);
+    let first = harness.get_by_label("a.txt").rect();
+    let second = harness.get_by_label("b.txt").rect();
+
+    // Start well to the right of the name and sweep down over two rows.
+    harness.drag_at(egui::pos2(first.right() - 120.0, first.center().y));
+    harness.step();
+    harness.hover_at(egui::pos2(second.right() - 200.0, second.center().y));
+    harness.step();
+    harness.step();
+    harness.drop_at(egui::pos2(second.right() - 200.0, second.center().y));
+    harness.step();
+    let files = &harness.state().1;
+    assert_eq!(
+        files.selected_paths(),
+        [root.join("a.txt"), root.join("b.txt")]
+    );
+    assert!(files.band.is_none() && files.dragged.is_empty());
+
+    // Start in the empty space under the files and sweep up over two of them.
+    let third = harness.get_by_label("c.txt").rect();
+    let blank = egui::pos2(third.right() - 200.0, third.bottom() + 120.0);
+    harness.drag_at(blank);
+    harness.step();
+    for y in [third.bottom() + 40.0, third.center().y, second.center().y] {
+        harness.hover_at(egui::pos2(blank.x - 40.0, y));
+        harness.step();
+    }
+    harness.drop_at(egui::pos2(blank.x - 40.0, second.center().y));
+    harness.step();
+    harness.step();
+    let chosen = harness.state().1.selected_paths();
+    assert_eq!(chosen, [root.join("b.txt"), root.join("c.txt")]);
+
+    harness.get_by_label("a.txt").click();
+    harness.step();
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    harness.step();
+
+    // Dragging a selected file by its name takes the whole selection along.
+    let from = egui::pos2(first.left() + 60.0, first.center().y);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + egui::vec2(40.0, 60.0));
+    harness.step();
+    harness.step();
+    assert_eq!(
+        harness.state().1.dragged,
+        [root.join("a.txt"), root.join("b.txt")]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// What the drop target hands over, including a folder big enough for the fast copier.
+#[test]
+fn drops_move_or_copy_select_and_undo() {
+    let root = std::env::temp_dir().join(format!("tern-ui-drop-{}", std::process::id()));
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::create_dir_all(from.join("many")).unwrap();
+    fs::create_dir_all(&to).unwrap();
+    for i in 0..100 {
+        fs::write(from.join(format!("many/{i}.txt")), "m").unwrap();
+    }
+    fs::write(from.join("one.txt"), "1").unwrap();
+    let mut harness = open_in(&to);
+    let drop = |harness: &mut Harness<'_, (bool, Files)>, name: &str, copy: bool| {
+        let dropped = tern_win::dnd::Dropped {
+            items: vec![from.join(name)],
+            into: to.clone(),
+            copy,
+        };
+        harness
+            .state_mut()
+            .1
+            .board
+            .lock()
+            .unwrap()
+            .dropped
+            .push(dropped);
+    };
+
+    drop(&mut harness, "many", true);
+    wait_for(&mut harness, |f| f.busy == 0 && names(f) == ["many"]);
+    wait_for(&mut harness, |f| f.selection.len() == 1);
+    assert_eq!(fs::read_dir(to.join("many")).unwrap().count(), 100);
+    assert!(from.join("many").exists());
+
+    drop(&mut harness, "one.txt", false);
+    wait_for(&mut harness, |f| {
+        f.busy == 0 && names(f) == ["many", "one.txt"]
+    });
+    assert!(!from.join("one.txt").exists());
+
+    for _ in 0..2 {
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        wait_for(&mut harness, |f| f.busy == 0);
+    }
+    wait_for(&mut harness, |f| f.shown.is_empty());
+    assert!(from.join("one.txt").exists() && from.join("many").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn our_menu_opens_acts_and_closes_and_every_page_draws() {
+    let root = std::env::temp_dir().join(format!("tern-ui-menu-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), "preview me").unwrap();
+    let mut harness = open_in(&root);
+
+    harness.get_by_label("a.txt").click_secondary();
+    harness.step();
+    harness.step();
+    assert!(harness.state().1.popup.is_some());
+    harness.get_by_label("Copy as path");
+    harness.get_by_label("Delete selection").click();
+    wait_for(&mut harness, |f| f.busy == 0 && f.shown.is_empty());
+    assert!(harness.state().1.popup.is_none());
+
+    for (label, page) in [
+        ("Gallery", Page::Gallery),
+        ("Settings", Page::Settings),
+        ("Home", Page::Home),
+    ] {
+        harness.get_by_label(label).click();
+        settle(&mut harness);
+        assert_eq!(harness.state().1.page(), page);
+    }
+    assert!(harness.state().1.folder().is_none());
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    harness.step();
+    assert_eq!(harness.state().1.busy, 0, "nothing can be created on Home");
+    for dir in [HOME, GALLERY, SETTINGS] {
+        assert!(!std::path::Path::new(dir).exists());
+    }
+    fs::remove_dir_all(&root).unwrap();
+}

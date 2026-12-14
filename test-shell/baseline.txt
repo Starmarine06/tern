@@ -1,0 +1,6 @@
+OK     Windows taskbar present: Explorer taskbar is running
+OK     Tray icons for other apps: icon accepted
+OK     Character Map (classic app): window after 0.5 s
+OK     Notepad: window after 0.8 s
+OK     Calculator (Store app): window after 3.1 s
+OK     Settings: window after 1.0 s

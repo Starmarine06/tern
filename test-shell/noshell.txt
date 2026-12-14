@@ -1,0 +1,15 @@
+BROKEN Windows taskbar present: no taskbar
+BROKEN Tray icons for other apps: nothing is hosting tray icons
+OK     Character Map (classic app): window after 0.8 s
+OK     Notepad: window after 0.3 s
+BROKEN Calculator (Store app): no window after 12 s (other new windows: [])
+BROKEN Settings: no window after 12 s (other new windows: [])
+
+BROKEN Volume keys change the volume
+BROKEN Alt+Tab switches windows
+BROKEN Win+V shows clipboard history
+BROKEN Win+Shift+S takes a screenshot
+OK     Win+A shows quick settings
+OK     File open dialog works (button below)
+BROKEN Win key opens Start
+BROKEN Win+E opens a file window

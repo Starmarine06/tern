@@ -1,0 +1,16 @@
+//! The parts of Explorer that Windows lets any program reuse: the file operation
+//! engine, the file clipboard and the right-click menu.
+
+pub mod clipboard;
+pub mod dnd;
+pub mod menu;
+pub mod ops;
+pub mod shell;
+pub mod thumbs;
+
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}

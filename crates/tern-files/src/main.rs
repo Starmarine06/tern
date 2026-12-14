@@ -5,12 +5,14 @@ mod address;
 mod context;
 mod dialogs;
 mod grid;
+mod group;
 mod icons;
 mod input;
 mod list;
 mod pages;
 mod places;
 mod preview;
+mod reveal;
 mod search;
 mod settings;
 mod special;
@@ -111,6 +113,9 @@ struct Files {
     places: Vec<Place>,
     drives: Vec<Drive>,
     drives_loading: Option<Receiver<Vec<Drive>>>,
+    /// Phones and cameras, listed in the sidebar while plugged in.
+    devices: Vec<tern_win::namespace::Item>,
+    devices_loading: Option<Receiver<Vec<tern_win::namespace::Item>>>,
     /// Free space may have changed; reread when a moment has passed.
     drives_stale: bool,
     drives_read: Instant,
@@ -179,6 +184,11 @@ struct Files {
     /// Hosts document and video previews; none without a real window.
     previewer: Option<tern_win::previewer::Previewer>,
     live: preview::Live,
+    reveal: reveal::Reveal,
+    /// The date headings of the list, when it is grouped.
+    headers: Vec<group::Header>,
+    /// Headings closed by hand, until another folder is opened.
+    folded: HashSet<group::Group>,
 }
 
 impl Files {
@@ -220,6 +230,8 @@ impl Files {
             places: places::folders(),
             drives: Vec::new(),
             drives_loading: None,
+            devices: Vec::new(),
+            devices_loading: None,
             drives_stale: false,
             drives_read: Instant::now(),
             spun: None,
@@ -263,6 +275,9 @@ impl Files {
             drop_point: None,
             previewer: None,
             live: preview::Live::default(),
+            reveal: reveal::Reveal::default(),
+            headers: Vec::new(),
+            folded: HashSet::new(),
         };
         app.load_drives(ctx);
         app.load(dir, ctx);
@@ -296,6 +311,14 @@ impl Files {
     fn load_drives(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let (found, devices) = channel();
+        self.devices_loading = Some(devices);
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            // Fails only if a newer listing replaced this one.
+            let _ = found.send(tern_win::namespace::devices());
+            wake.request_repaint();
+        });
         std::thread::spawn(move || {
             places::drives(|list| {
                 // Fails only if a newer listing replaced this one.
@@ -387,6 +410,8 @@ impl Files {
         self.recall_view();
         self.entries.clear();
         self.shown.clear();
+        self.headers.clear();
+        self.folded.clear();
         self.selection.clear();
         self.select_after.clear();
         self.rename_after = false;
@@ -554,7 +579,30 @@ impl Files {
         // Search has already applied the setting.
         let hidden = hidden || self.page() == Page::Search;
         self.shown = tern_core::visible(&self.entries, hidden);
+        self.headers.clear();
+        if self.grouping() {
+            let oldest_first = self.sort_by == SortBy::Modified && self.ascending;
+            let group = |i: usize| group::of(self.entries[i].modified);
+            (self.shown, self.headers) =
+                group::arrange(&self.shown, group, oldest_first, &self.folded);
+        }
         self.selection.retain(&self.shown);
+    }
+
+    /// Whether the list on screen is under date headings.
+    fn grouping(&self) -> bool {
+        self.settings.view == 0
+            && self.page() == Page::Folder
+            && self.settings.is_grouped(&self.dir)
+    }
+
+    fn toggle_group(&mut self) {
+        let on = !self.settings.is_grouped(&self.dir);
+        self.settings.set_grouped(self.dir.clone(), on);
+        self.folded.clear();
+        self.save_settings();
+        // Puts the items back in their plain order first.
+        self.resort();
     }
 
     fn resort(&mut self) {
@@ -600,14 +648,16 @@ impl Files {
     /// Applies the view and sort this folder was last shown with.
     fn recall_view(&mut self) {
         let remembered = self.settings.remembered(&self.dir);
-        let (view, sort, ascending) = remembered.map_or(
-            (
-                self.settings.default_view,
-                self.settings.sort,
-                self.settings.ascending,
-            ),
-            |r| (r.view, r.sort, r.ascending),
-        );
+        // A grouped folder not yet sorted by hand lists the newest first.
+        let (sort, ascending) = if self.settings.is_grouped(&self.dir) {
+            (2, false)
+        } else {
+            (self.settings.sort, self.settings.ascending)
+        };
+        let (view, sort, ascending) = remembered
+            .map_or((self.settings.default_view, sort, ascending), |r| {
+                (r.view, r.sort, r.ascending)
+            });
         self.settings.view = view;
         self.sort_by = [SortBy::Name, SortBy::Size, SortBy::Modified][sort];
         self.ascending = ascending;
@@ -633,6 +683,10 @@ impl Files {
     fn set_view(&mut self, view: usize) {
         self.settings.view = view;
         self.remember_view();
+        // Only the list is grouped.
+        if self.page() == Page::Folder {
+            self.resort();
+        }
     }
 
     /// Makes the view on screen the one every folder opens with.
@@ -699,6 +753,10 @@ impl Files {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
+        if let Some(Ok(devices)) = self.devices_loading.as_ref().map(Receiver::try_recv) {
+            self.devices = devices;
+            self.devices_loading = None;
+        }
         while let Some(Ok(drives)) = self.drives_loading.as_ref().map(Receiver::try_recv) {
             let mut drives = drives;
             for drive in &mut drives {
@@ -723,6 +781,7 @@ impl Files {
         self.receive_jobs(ctx);
         self.receive_drops(ctx);
         self.receive_search(ctx);
+        self.receive_wanted(ctx);
         self.receive_listing();
         self.receive_pictures(ctx);
 
@@ -864,6 +923,7 @@ impl Files {
         self.sync_previews(&ctx);
         self.publish_zones(&ctx);
         self.spring_open(&ctx);
+        self.announce();
         self.remember_window(&ctx);
     }
 }
@@ -971,6 +1031,7 @@ fn main() -> eframe::Result {
                 {
                     files.message = Some(format!("Drag and drop is off: {}", err.message()));
                 }
+                files.join_folder_list(&cc.egui_ctx);
             }
             Ok(Box::new(files))
         }),

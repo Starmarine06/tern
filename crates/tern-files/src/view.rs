@@ -13,7 +13,7 @@ use tern_ui::{Palette, icon, palette};
 
 use tern_win::dnd::Zone;
 
-use crate::{BIN, Files, GALLERY, HOME, NETWORK, PC, Page, SETTINGS, context};
+use crate::{BIN, Files, GALLERY, HOME, NETWORK, Page, SETTINGS, context};
 
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
@@ -295,7 +295,9 @@ impl Files {
         highlight(ui, rect, &response, active, p);
         let color = if active { p.accent } else { p.muted };
         let at = pos2(rect.left() + 18.0, rect.center().y);
-        let folder = !path.to_string_lossy().starts_with("::");
+        // Pages and devices have no folder on a disk to take an icon or a drop.
+        let folder = !path.to_string_lossy().starts_with("::")
+            && crate::special::device_parts(&path).is_none();
         let real = folder.then(|| self.file_icon(ui, &path, true, None, 18.0));
         match real.flatten() {
             Some(texture) => crate::icons::paint(ui, &texture, at, 18.0, 1.0),
@@ -304,7 +306,7 @@ impl Files {
         let at = pos2(rect.left() + 36.0, rect.center().y);
         text(ui, at, rect.width() - 42.0, name, 14.0, p.text);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-        if !path.to_string_lossy().starts_with("::") {
+        if folder {
             self.zones.push(Zone {
                 rect: [rect.left(), rect.top(), rect.right(), rect.bottom()],
                 folder: path.clone(),
@@ -349,7 +351,6 @@ impl Files {
             .auto_shrink(false)
             .show(ui, |ui| {
                 self.side_item(ui, icon::HOME, "Home", HOME.into());
-                self.side_item(ui, icon::PC, "This PC", PC.into());
                 self.side_item(ui, icon::GALLERY, "Gallery", GALLERY.into());
                 ui.add_space(10.0);
                 for (symbol, name, path) in folders {
@@ -403,6 +404,15 @@ impl Files {
                         self.go(path, &ctx);
                     }
                 }
+                let devices: Vec<(String, PathBuf)> = (self.devices.iter())
+                    .map(|d| {
+                        let dir = crate::special::device_dir(&d.name, &d.parsing);
+                        (d.name.clone(), dir)
+                    })
+                    .collect();
+                for (name, dir) in devices {
+                    self.side_item(ui, icon::DRIVE, &name, dir);
+                }
                 let mapped = self.drives.iter().any(|d| d.remote.is_some());
                 for (label, map) in [
                     ("Map network drive…", true),
@@ -444,7 +454,11 @@ impl Files {
 
     pub fn status_bar(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
-        let mut line = match self.shown.len() {
+        let tucked: usize = (self.headers.iter())
+            .filter(|h| h.folded)
+            .map(|h| h.count)
+            .sum();
+        let mut line = match self.shown.len() + tucked {
             1 => "1 item".to_owned(),
             n => format!("{n} items"),
         };

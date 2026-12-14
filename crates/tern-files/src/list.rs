@@ -8,6 +8,7 @@ use tern_core::{Cloud, Entry, SortBy, human_size};
 use tern_ui::{Palette, icon, palette};
 use tern_win::dnd::Zone;
 
+use crate::group::{Header, Line, line, line_of};
 use crate::view::{font, glyph, highlight, kind_icon, text};
 use crate::{Files, Page, Renaming, context};
 
@@ -356,7 +357,7 @@ impl Files {
 
     pub fn rows(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
-        if self.shown.is_empty() {
+        if self.shown.is_empty() && self.headers.is_empty() {
             self.empty_note(ui);
             return;
         }
@@ -373,18 +374,32 @@ impl Files {
         let stripes = self.settings.stripes;
         let mut opened = None;
         let mut rename_done = None;
+        let mut fold = None;
+        let headers = self.headers.clone();
         ui.spacing_mut().item_spacing.y = 0.0;
         Self::scroll_area()
             .id_salt((self.tab_id(), &self.dir))
-            .show_rows(ui, height, self.shown.len(), |ui, range| {
+            .show_rows(ui, height, self.shown.len() + headers.len(), |ui, range| {
                 let left = ui.max_rect().left();
                 let top = ui.max_rect().top() - range.start as f32 * height;
                 let width = ui.available_width();
-                if let Some(row) = jump {
+                if let Some(item) = jump {
+                    let row = line_of(&headers, item);
                     let at = pos2(left, top + row as f32 * height);
                     ui.scroll_to_rect(Rect::from_min_size(at, vec2(1.0, height)), None);
                 }
-                for n in range {
+                for number in range {
+                    let n = match line(&headers, number) {
+                        Line::Item(n) => n,
+                        Line::Heading(i) => {
+                            let size = vec2(width, height);
+                            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                            if heading(ui, rect, &response, headers[i], p) {
+                                fold = Some(headers[i].group);
+                            }
+                            continue;
+                        }
+                    };
                     let Some(&index) = self.shown.get(n) else {
                         break;
                     };
@@ -440,7 +455,8 @@ impl Files {
                     }
                 }
                 self.update_band(ui, pos2(left, top), |n| {
-                    Rect::from_min_size(pos2(0.0, n as f32 * height), vec2(width, height))
+                    let row = line_of(&headers, n);
+                    Rect::from_min_size(pos2(0.0, row as f32 * height), vec2(width, height))
                 });
             });
         let ctx = ui.ctx().clone();
@@ -452,7 +468,30 @@ impl Files {
         if let Some(index) = opened {
             self.open(index, &ctx);
         }
+        if let Some(group) = fold {
+            if !self.folded.remove(&group) {
+                self.folded.insert(group);
+            }
+            self.resort();
+        }
     }
+}
+
+/// A date heading. True when clicked, to fold or unfold it.
+fn heading(ui: &Ui, rect: Rect, response: &Response, header: Header, p: Palette) -> bool {
+    highlight(ui, rect.shrink2(vec2(0.0, 1.0)), response, false, p);
+    let label = header.group.label();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let y = rect.center().y;
+    let arrow = if header.folded {
+        icon::CHEVRON_RIGHT
+    } else {
+        icon::CHEVRON_DOWN
+    };
+    glyph(ui, pos2(rect.left() + 10.0, y), arrow, 8.0, p.muted);
+    let at = pos2(rect.left() + 22.0, y);
+    text(ui, at, rect.width() - 30.0, label, 13.0, p.text);
+    response.clicked()
 }
 
 struct Look {

@@ -1,6 +1,7 @@
 //! The parts of Explorer that Windows lets any program reuse: the file operation
 //! engine, the file clipboard and the right-click menu.
 
+pub mod apps;
 pub mod chrome;
 pub mod clipboard;
 pub mod defaults;
@@ -14,6 +15,7 @@ pub mod namespace;
 pub mod network;
 pub mod ops;
 pub mod previewer;
+pub mod reveal;
 pub mod shell;
 pub mod thumbs;
 

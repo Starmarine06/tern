@@ -44,6 +44,7 @@ enum Do {
     WhosUsing,
     View(usize),
     Column(usize),
+    Group,
     DropCopy,
     DropMove,
     DropShortcut,
@@ -182,11 +183,20 @@ impl Files {
                     line(ui, tick(self.settings.view == n), name, Do::View(n));
                 }
                 divider(ui);
+                if self.settings.view == 0 && self.page() == Page::Folder {
+                    let on = self.settings.is_grouped(&self.dir);
+                    line(ui, tick(on), "Group by date", Do::Group);
+                }
                 line(ui, " ", "Use for all folders", Do::ViewEverywhere);
             }
             Kind::Columns => {
                 for (n, name) in ["Modified", "Type", "Size"].iter().enumerate() {
                     line(ui, tick(self.settings.columns[n]), name, Do::Column(n));
+                }
+                if self.page() == Page::Folder {
+                    divider(ui);
+                    let on = self.settings.is_grouped(&self.dir);
+                    line(ui, tick(on), "Group by date", Do::Group);
                 }
             }
             Kind::Dropped => {
@@ -381,6 +391,7 @@ impl Files {
             Do::View(view) => self.set_view(view),
             Do::ViewEverywhere => self.view_everywhere(),
             Do::WhosUsing => self.whos_using(ctx),
+            Do::Group => self.toggle_group(),
             Do::Column(n) => {
                 self.settings.columns[n] = !self.settings.columns[n];
                 self.save_settings();

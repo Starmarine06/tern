@@ -236,7 +236,7 @@ pub fn extract(zip: &Path, into: &Path) -> std::io::Result<()> {
     ])
 }
 
-fn target_of(shortcut: &Path) -> Result<PathBuf> {
+pub(crate) fn target_of(shortcut: &Path) -> Result<PathBuf> {
     let path = wide(shortcut);
     let mut target = [0u16; 1024];
     // SAFETY: COM is initialised by the caller; buffers carry their lengths.

@@ -17,6 +17,8 @@ Build a throwaway version of the first before anything else. If icons go missing
 
 Done when: ten common tray apps show up, left and right click work, and killing Tern leaves Explorer's tray intact.
 
+Result, 14 Dec 2026 (`tern-shell --tray 20`): the first way receives them. 12 icons from 17 messages, all passed on to Explorer, third party apps included. `tern-shell --tray` now draws them in a centred strip and passes clicks back; a test does this with a real icon added through Windows. Still to prove: left and right click on other programs' icons, and by eye that Explorer's tray is whole after killing the process.
+
 ## 1. Taskbar
 
 | Step | What it does | Done when |
@@ -59,5 +61,12 @@ Done when: pressing Win and typing three letters opens the right thing faster th
 
 ## Decisions for you
 
-- Taskbar position: bottom only at first, or all four edges?
-- Look: copy the Windows 11 centred layout, or a left-aligned bar with labels?
+- Decided: the taskbar sits at the bottom only, for now.
+- Decided: icons centred, without labels.
+- Decided: the look is `design/taskbar-mockup-dock.png`, a floating rounded dock with a matching status pill. The user can change its colour and how see-through it is.
+- Decided: the dock stays visible. The user sets its size. Magnifying icons comes later, with a switch.
+- Decided: tapping the Windows key, and the Search button, open Blinkseek.
+
+## Before release
+
+- [ ] Install Blinkseek from the latest Spotlight release when it is missing. Waiting for a release that holds Blinkseek 2.0.0 or later, as `BlinkseekSetup.exe`, installing into `%LOCALAPPDATA%\Programs\Blinkseek`. Ask before running it, check its SHA-256 against the one GitHub publishes, and ignore versions below 2.0.0.

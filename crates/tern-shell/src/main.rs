@@ -2,11 +2,20 @@
 //!
 //!   tern-shell [seconds]   hide the taskbar (default 60 seconds), then restore it
 //!   tern-shell --restore   put the taskbar back right now
+//!   tern-shell --tray [seconds]   show the notification area icons, clickable
+//!   tern-shell --dock [seconds]   the dock in place of the taskbar, until quit
+//!   tern-shell --quit             close a running dock
 
+mod dock;
+mod look;
+mod paint;
+mod strip;
 mod taskbar;
+mod tray;
+mod winkey;
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -75,18 +84,60 @@ fn run(seconds: u64) -> io::Result<()> {
     taskbar::restore()
 }
 
-fn main() -> io::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["--restore"] => taskbar::restore(),
+const USAGE: &str =
+    "usage: tern-shell [seconds | --restore | --dock [seconds] | --quit | --tray [seconds]]";
+
+fn seconds(text: &str) -> io::Result<u64> {
+    text.parse().map_err(|_| {
+        io::Error::other(format!(
+            "\"{text}\" is not an option or a number of seconds\n{USAGE}"
+        ))
+    })
+}
+
+fn dock(seconds: Option<u64>) -> io::Result<()> {
+    if another_copy_is_running() {
+        return Err(io::Error::other("tern-shell is already running"));
+    }
+    // Never hide anything without something in place to bring it back.
+    start_watchdog()?;
+    strip::sharp_text();
+    taskbar::hide()?;
+    winkey::start();
+    let shown = dock::run(seconds);
+    taskbar::restore()?;
+    shown
+}
+
+fn start(args: &[&str]) -> io::Result<()> {
+    match args {
+        ["--restore"] => {
+            dock::quit();
+            taskbar::restore()
+        }
+        ["--dock"] => dock(None),
+        ["--dock", time] => dock(Some(seconds(time)?)),
+        ["--quit"] => {
+            dock::quit();
+            Ok(())
+        }
         ["--watch", pid] => watch(pid.parse().map_err(io::Error::other)?),
+        ["--tray"] => tray::watch(300),
+        ["--tray", time] => tray::watch(seconds(time)?),
         [] => run(60),
-        [seconds] => run(seconds.parse().map_err(io::Error::other)?),
-        _ => Err(io::Error::other("usage: tern-shell [seconds | --restore]")),
+        [time] => run(seconds(time)?),
+        _ => Err(io::Error::other(USAGE)),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match start(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
     }
 }

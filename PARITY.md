@@ -43,14 +43,13 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - Warns when a rename changes the extension; remembers window size and sort
 - Tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, middle-click, drag to reorder, drop files on a tab
 - Windows' own file, folder and drive icons, with picture thumbnails in the list
+- "Show in folder" from browsers and other apps selects the file in Tern
 
 ## Partly done
 - Undo does not reach work done in other programs, overwritten files or permanent delete.
 - The sidebar pins folders, but pins can't be reordered.
 
 ## Needed before it can replace Explorer
-- "Show in folder" from browsers and other apps opens the folder in Tern but
-  may not select the file: they talk to Explorer's own window interface
 - Open and Save dialogs stay Explorer's (Windows offers no way to replace them)
 - Dragging files out of a phone (copy and paste works)
 - An installer, an updater and a signed build (needs a certificate and hosting)

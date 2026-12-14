@@ -882,7 +882,14 @@ fn the_address_bar_suggests_completes_and_drops_down() {
     let name = root.file_name().unwrap().to_string_lossy().into_owned();
     harness.get_by_label(&format!("Folders in {name}")).click();
     wait_for(&mut harness, |f| f.address.open());
-    harness.step();
+    // The list and the drop-down can take a few frames to both be drawn.
+    for _ in 0..50 {
+        harness.step();
+        if harness.query_all_by_label("beta").count() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(
         harness.get_all_by_label("beta").count(),
         2,
@@ -952,5 +959,87 @@ fn clicking_the_address_places_the_cursor_or_selects_it_all() {
 
     let (from, to) = click(&mut harness, field.right() - 4.0);
     assert_eq!((from.0, to.0), (0, length));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn show_in_folder_selects_what_was_asked_for() {
+    use tern_win::reveal::{DESELECT_OTHERS, SELECT, Wanted};
+
+    let root = std::env::temp_dir().join(format!("tern-reveal-ui-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(root.join(name), "x").unwrap();
+    }
+    let mut harness = open_in(&root);
+    let ask = |harness: &mut Harness<'_, (bool, Files)>, name: &str, flags| {
+        let path = root.join(name);
+        let queue = harness.state().1.reveal.wanted.clone();
+        queue.lock().unwrap().push(Wanted { path, flags });
+    };
+    let chosen = |files: &Files| {
+        let chosen = files.selection.iter();
+        chosen
+            .map(|i| files.entries[i].name.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // As Windows sends two files: the first replaces the selection.
+    ask(&mut harness, "b.txt", SELECT | DESELECT_OTHERS);
+    ask(&mut harness, "c.txt", SELECT);
+    settle(&mut harness);
+    assert_eq!(chosen(&harness.state().1), ["b.txt", "c.txt"]);
+
+    // A file that appeared after the folder was listed, like a new download.
+    fs::write(root.join("new.txt"), "x").unwrap();
+    ask(&mut harness, "new.txt", SELECT | DESELECT_OTHERS);
+    wait_for(&mut harness, |files| chosen(files) == ["new.txt"]);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_folder_grouped_by_date_has_headings_that_fold() {
+    let root = std::env::temp_dir().join(format!("tern-group-test-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("fresh.txt"), "new").unwrap();
+    let old = fs::File::create(root.join("ancient.txt")).unwrap();
+    old.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(946_728_000))
+        .unwrap();
+    drop(old);
+
+    let start = root.clone();
+    let mut harness = Harness::builder()
+        .with_size([1000.0, 600.0])
+        .build_ui_state(
+            |ui, (ready, files): &mut (bool, Files)| {
+                if *ready {
+                    files.show(ui);
+                } else {
+                    tern_ui::install(ui.ctx());
+                    *ready = true;
+                }
+            },
+            (
+                false,
+                Files::new(start, Settings::default(), None, &egui::Context::default()),
+            ),
+        );
+    settle(&mut harness);
+    assert!(harness.query_by_label("Today").is_none());
+
+    harness.state_mut().1.toggle_group();
+    harness.step();
+    harness.step();
+    harness.get_by_label("A long time ago");
+    harness.get_by_label("fresh.txt");
+
+    harness.get_by_label("Today").click();
+    harness.step();
+    harness.step();
+    assert!(harness.query_by_label("fresh.txt").is_none());
+    harness.get_by_label("ancient.txt");
+    harness.get_by_label("Today");
+
     fs::remove_dir_all(&root).unwrap();
 }

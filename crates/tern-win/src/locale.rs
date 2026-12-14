@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
-    DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+    DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_IFIRSTDAYOFWEEK,
+    TIME_NOSECONDS,
 };
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::core::PCWSTR;
@@ -25,6 +26,54 @@ fn local(time: SystemTime) -> Option<SYSTEMTIME> {
         SystemTimeToTzSpecificLocalTime(None, &utc, &mut here).ok()?;
     }
     Some(here)
+}
+
+/// The weekday and date, then the time without seconds: for a clock.
+pub fn clock(time: SystemTime) -> (String, String) {
+    let Some(at) = local(time) else {
+        return Default::default();
+    };
+    let format: Vec<u16> = "ddd d MMM\0".encode_utf16().collect();
+    let (mut date, mut clock) = ([0u16; 80], [0u16; 80]);
+    // SAFETY: the format is null terminated; buffers carry their sizes.
+    let (date_len, clock_len) = unsafe {
+        (
+            GetDateFormatEx(
+                PCWSTR::null(),
+                Default::default(),
+                Some(&at),
+                PCWSTR(format.as_ptr()),
+                Some(&mut date),
+                PCWSTR::null(),
+            ),
+            GetTimeFormatEx(
+                PCWSTR::null(),
+                TIME_NOSECONDS,
+                Some(&at),
+                PCWSTR::null(),
+                Some(&mut clock),
+            ),
+        )
+    };
+    let part =
+        |buffer: &[u16], len| text(buffer, len).map_or_else(String::new, String::from_utf16_lossy);
+    (part(&date, date_len), part(&clock, clock_len))
+}
+
+/// The year, month and day a time falls on here.
+pub fn date(time: SystemTime) -> Option<(u16, u16, u16)> {
+    local(time).map(|at| (at.wYear, at.wMonth, at.wDay))
+}
+
+/// The day the user's week starts on: 0 is Monday, 6 is Sunday.
+pub fn first_weekday() -> u32 {
+    let mut buffer = [0u16; 8];
+    // SAFETY: no locale name means the user's default; the buffer carries its size.
+    let written =
+        unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut buffer)) };
+    text(&buffer, written)
+        .and_then(|digits| String::from_utf16_lossy(digits).parse().ok())
+        .unwrap_or(0)
 }
 
 fn text(buffer: &[u16], written: i32) -> Option<&[u16]> {

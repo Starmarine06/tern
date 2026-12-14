@@ -192,17 +192,28 @@ pub fn install() -> std::io::Result<PathBuf> {
     if source == target {
         return Ok(target);
     }
+    replace(&source, &target)?;
+    Ok(target)
+}
+
+/// Puts a copy of `source` at `target`, even while the old one is running.
+fn replace(source: &Path, target: &Path) -> std::io::Result<()> {
     if let Some(folder) = target.parent() {
         std::fs::create_dir_all(folder)?;
     }
     if target.exists() {
-        // A running copy can be renamed but not overwritten.
-        let old = target.with_extension("old");
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&target, &old)?;
+        // A running copy can be renamed but not overwritten. One from an
+        // earlier update may still be running too, so take a name that is free.
+        let free = |path: &PathBuf| std::fs::remove_file(path).is_ok() || !path.exists();
+        let old = std::iter::once("old".to_owned())
+            .chain((1..100).map(|n| format!("old{n}")))
+            .map(|ending| target.with_extension(ending))
+            .find(free)
+            .ok_or_else(|| std::io::Error::other("too many old copies are still running"))?;
+        std::fs::rename(target, old)?;
     }
-    std::fs::copy(source, &target)?;
-    Ok(target)
+    std::fs::copy(source, target)?;
+    Ok(())
 }
 
 /// Installs, writes the restore file, then switches over.
@@ -240,6 +251,30 @@ pub fn disable() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_works_while_an_older_copy_is_still_held() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = std::env::temp_dir().join(format!("tern-update-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, target) = (dir.join("new.bin"), dir.join("tern.exe"));
+        std::fs::write(&new, "two").unwrap();
+        std::fs::write(&target, "one").unwrap();
+        std::fs::write(target.with_extension("old"), "zero").unwrap();
+        // Shared with nobody, so it can be neither removed nor replaced.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(target.with_extension("old"))
+            .unwrap();
+        replace(&new, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
+        let kept = std::fs::read_to_string(target.with_extension("old1")).unwrap();
+        assert_eq!(kept, "one");
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn switches_on_and_off_leaving_nothing_behind() {

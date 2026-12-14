@@ -48,6 +48,8 @@ pub struct Settings {
     /// The view of folders that haven't had one chosen.
     pub default_view: usize,
     pub folders: Vec<Remembered>,
+    /// Folders whose grouping by date was switched on or off by hand.
+    pub grouped: Vec<(PathBuf, bool)>,
     /// Addresses typed before, oldest first.
     pub typed: Vec<String>,
 }
@@ -76,6 +78,7 @@ impl Default for Settings {
             widths: (150, 110),
             default_view: 0,
             folders: Vec::new(),
+            grouped: Vec::new(),
             typed: Vec::new(),
         }
     }
@@ -119,6 +122,11 @@ impl Settings {
                             sort: sort.min(2),
                             ascending: ascending != 0,
                         });
+                    }
+                }
+                "group" => {
+                    if let Some((on, folder)) = value.split_once('|') {
+                        settings.grouped.push((folder.into(), on == "1"));
                     }
                 }
                 "black" => settings.black = on,
@@ -189,6 +197,9 @@ impl Settings {
                 r.folder.display()
             ));
         }
+        for (folder, on) in &self.grouped {
+            text.push_str(&format!("group={}|{}\n", u8::from(*on), folder.display()));
+        }
         for typed in &self.typed {
             text.push_str(&format!("typed={typed}\n"));
         }
@@ -200,6 +211,23 @@ impl Settings {
 
     pub fn remembered(&self, folder: &Path) -> Option<&Remembered> {
         self.folders.iter().find(|r| r.folder == folder)
+    }
+
+    /// Downloads starts grouped, as in Explorer.
+    pub fn is_grouped(&self, folder: &Path) -> bool {
+        let chosen = self.grouped.iter().find(|(f, _)| f == folder);
+        chosen.map_or_else(
+            || dirs::download_dir().is_some_and(|d| d == folder),
+            |&(_, on)| on,
+        )
+    }
+
+    pub fn set_grouped(&mut self, folder: PathBuf, on: bool) {
+        self.grouped.retain(|(f, _)| *f != folder);
+        self.grouped.push((folder, on));
+        if self.grouped.len() > REMEMBERED {
+            self.grouped.remove(0);
+        }
     }
 
     pub fn remember(&mut self, entry: Remembered) {
@@ -251,6 +279,7 @@ mod tests {
             widths: (200, 90),
             default_view: 2,
             typed: vec!["cmd /c a=b".into()],
+            grouped: vec![("C:\\a|b".into(), false)],
             folders: vec![Remembered {
                 folder: "C:\\a|b".into(),
                 view: 3,

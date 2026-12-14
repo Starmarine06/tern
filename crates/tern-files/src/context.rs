@@ -350,6 +350,7 @@ impl Files {
                 self.ascending = self.sort_by != by || !self.ascending;
                 self.sort_by = by;
                 self.resort();
+                self.remember_sort();
             }
             Do::Refresh => self.refresh(ctx),
         }

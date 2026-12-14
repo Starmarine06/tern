@@ -71,6 +71,9 @@ impl Files {
         if pressed(Modifiers::NONE, Key::F5) {
             self.refresh(ctx);
         }
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
+            self.reopen_tab(ctx);
+        }
         if pressed(Modifiers::COMMAND, Key::T) {
             self.new_tab(crate::HOME.into(), true, ctx);
         }

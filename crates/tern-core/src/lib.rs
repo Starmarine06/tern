@@ -137,6 +137,21 @@ pub fn entry_for(path: &Path) -> Option<Entry> {
     })
 }
 
+/// A folder on a server. Its details aren't read, which would mean a trip to the
+/// server for every share.
+pub fn share_entry(path: &Path) -> Entry {
+    let name = path.to_string_lossy().into_owned();
+    let share = name.rsplit('\\').next().unwrap_or_default().to_lowercase();
+    Entry {
+        key: share,
+        name,
+        is_dir: true,
+        hidden: false,
+        size: 0,
+        modified: None,
+    }
+}
+
 /// Pictures and videos under `root`, newest first, at most `limit`.
 pub fn media(root: &Path, limit: usize) -> Vec<Entry> {
     let mut found = Vec::new();
@@ -184,6 +199,25 @@ pub fn visible(entries: &[Entry], show_hidden: bool) -> Vec<usize> {
     (0..entries.len())
         .filter(|&i| show_hidden || !entries[i].hidden)
         .collect()
+}
+
+/// Fills in `%NAME%` from the environment, leaving unknown names as typed.
+pub fn expand(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        let Some(length) = rest[start + 1..].find('%') else {
+            break;
+        };
+        let name = &rest[start + 1..start + 1 + length];
+        out.push_str(&rest[..start]);
+        match std::env::var(name) {
+            Ok(value) if !name.is_empty() => out.push_str(&value),
+            _ => out.push_str(&rest[start..start + length + 2]),
+        }
+        rest = &rest[start + length + 2..];
+    }
+    out + rest
 }
 
 /// Windows forbids these in a file name.
@@ -309,6 +343,13 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].key, "beach.jpg");
         assert!(found[0].name.ends_with("Beach.JPG") && found[0].name.len() > 9);
+    }
+
+    #[test]
+    fn expands_environment_names_only_when_they_exist() {
+        let temp = std::env::var("TEMP").unwrap();
+        assert_eq!(expand("%TEMP%\\x"), format!("{temp}\\x"));
+        assert_eq!(expand("%nope_404%\\100%"), "%nope_404%\\100%");
     }
 
     #[test]

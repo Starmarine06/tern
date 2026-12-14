@@ -5,14 +5,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{
     IShellLinkW, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SHOP_FILEPATH, SHObjectProperties,
     SHOpenWithDialog, ShellLink,
 };
-use windows::core::{Interface, PCWSTR, Result};
+use windows::Win32::UI::Shell::{SHGetPathFromIDListW, SHParseDisplayName};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW,
+};
+use windows::core::{Interface, PCWSTR, Result, w};
 
 use crate::wide;
 
@@ -20,6 +26,55 @@ const NO_WINDOW: u32 = 0x0800_0000;
 
 fn window(handle: isize) -> Option<HWND> {
     (handle != 0).then_some(HWND(handle as *mut _))
+}
+
+/// The folder behind a name such as `shell:downloads` or `shell:startup`.
+pub fn resolve(name: &str) -> Option<PathBuf> {
+    let name = wide(Path::new(name));
+    let mut path = [0u16; 260];
+    let mut id = std::ptr::null_mut();
+    // SAFETY: the name is null terminated; the id list is freed after use.
+    unsafe {
+        SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut id, 0, None).ok()?;
+        let found = SHGetPathFromIDListW(id, &mut path).as_bool();
+        CoTaskMemFree(Some(id.cast()));
+        let len = path.iter().position(|&c| c == 0)?;
+        found.then(|| PathBuf::from(String::from_utf16_lossy(&path[..len])))
+    }
+}
+
+/// A yes or no question, with No as the default.
+pub fn confirm(owner: isize, question: &str) -> bool {
+    let text = wide(Path::new(question));
+    // SAFETY: both strings are null terminated and outlive the call.
+    unsafe {
+        MessageBoxW(
+            window(owner),
+            PCWSTR(text.as_ptr()),
+            w!("Tern"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
+
+/// The accent colour chosen in Windows settings.
+pub fn accent() -> Option<[u8; 3]> {
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: a four byte value read into a four byte buffer.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\DWM"),
+            w!("AccentColor"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    let [r, g, b, _] = value.to_le_bytes();
+    (code.is_ok()).then_some([r, g, b])
 }
 
 /// The Properties dialog. Call from the window's own thread.

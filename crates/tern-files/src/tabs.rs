@@ -123,6 +123,10 @@ impl Files {
             return;
         }
         if at == self.active {
+            self.park();
+        }
+        self.closed.push(self.tabs[at].clone());
+        if at == self.active {
             self.tabs.remove(at);
             self.active = at.min(self.tabs.len() - 1);
             self.unpark(ctx);
@@ -131,6 +135,15 @@ impl Files {
             if at < self.active {
                 self.active -= 1;
             }
+        }
+    }
+
+    /// Brings back the tab closed last, with its history.
+    pub fn reopen_tab(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.closed.pop() {
+            let at = self.active + 1;
+            self.tabs.insert(at, tab);
+            self.switch_tab(at, ctx);
         }
     }
 

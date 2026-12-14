@@ -11,8 +11,6 @@ use tern_win::dnd::Zone;
 use crate::view::{font, glyph, highlight, kind_icon, text};
 use crate::{Files, Page, Renaming, context};
 
-pub const ROW: f32 = 32.0;
-
 /// A drag-to-select rectangle, measured from the top left of the scrolled
 /// content so it stays put while the list moves.
 pub struct Band {
@@ -204,11 +202,12 @@ impl Files {
             self.ascending = self.sort_by != by || !self.ascending;
             self.sort_by = by;
             self.resort();
+            self.remember_sort();
         }
     }
 
     /// Shown instead of the items when there are none.
-    pub fn empty_note(&self, ui: &mut Ui) {
+    pub fn empty_note(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let message = if self.loading.is_some() {
             "Loading…"
@@ -231,6 +230,10 @@ impl Files {
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new(icon::FOLDER).size(40.0).color(p.line));
             ui.label(egui::RichText::new(message).color(p.muted));
+            let network = self.dir.to_string_lossy().starts_with("\\\\");
+            if self.failed && network && ui.button("Sign in…").clicked() {
+                self.sign_in(ui.ctx());
+            }
         });
     }
 
@@ -298,25 +301,27 @@ impl Files {
             })
             .flatten();
         let searching = self.page() == Page::Search;
+        let height = [26.0, 32.0, 40.0][self.settings.density];
+        let stripes = self.settings.stripes;
         let mut opened = None;
         let mut rename_done = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         Self::scroll_area()
             .id_salt((self.tab_id(), &self.dir))
-            .show_rows(ui, ROW, self.shown.len(), |ui, range| {
+            .show_rows(ui, height, self.shown.len(), |ui, range| {
                 let left = ui.max_rect().left();
-                let top = ui.max_rect().top() - range.start as f32 * ROW;
+                let top = ui.max_rect().top() - range.start as f32 * height;
                 let width = ui.available_width();
                 if let Some(row) = jump {
-                    let at = pos2(left, top + row as f32 * ROW);
-                    ui.scroll_to_rect(Rect::from_min_size(at, vec2(1.0, ROW)), None);
+                    let at = pos2(left, top + row as f32 * height);
+                    ui.scroll_to_rect(Rect::from_min_size(at, vec2(1.0, height)), None);
                 }
                 for n in range {
                     let Some(&index) = self.shown.get(n) else {
                         break;
                     };
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, ROW), Sense::click_and_drag());
+                        ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
                     let entry = &self.entries[index];
                     let path = self.dir.join(&entry.name);
                     let (is_dir, modified) = (entry.is_dir, entry.modified);
@@ -332,6 +337,10 @@ impl Files {
                         searching,
                         picture,
                     };
+                    if stripes && n % 2 == 1 {
+                        let fill = p.hover.gamma_multiply(0.45);
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                    }
                     let name_end = row(ui, rect, &response, entry, look, p);
                     if let Some(renaming) = renaming {
                         rename_done = rename_box(ui, rect, renaming, entry.is_dir);
@@ -350,7 +359,7 @@ impl Files {
                     }
                 }
                 self.update_band(ui, pos2(left, top), |n| {
-                    Rect::from_min_size(pos2(0.0, n as f32 * ROW), vec2(width, ROW))
+                    Rect::from_min_size(pos2(0.0, n as f32 * height), vec2(width, height))
                 });
             });
         let ctx = ui.ctx().clone();

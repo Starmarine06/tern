@@ -13,11 +13,16 @@ pub struct Place {
     pub path: PathBuf,
 }
 
+#[derive(Clone)]
 pub struct Drive {
     pub path: PathBuf,
+    /// `C:`, or `Z: share` for a mapped one.
     pub name: String,
     pub free: u64,
+    /// Zero while unknown or unreachable.
     pub total: u64,
+    /// `\\server\share` for a mapped drive.
+    pub remote: Option<String>,
 }
 
 pub fn folders() -> Vec<Place> {
@@ -61,27 +66,68 @@ pub fn fixed_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Can stall on a dead network drive, so call it off the UI thread.
-pub fn drives() -> Vec<Drive> {
+const DRIVE_REMOTE: u32 = 4;
+
+fn letters() -> impl Iterator<Item = char> {
     // SAFETY: takes no arguments and returns a bit mask.
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8)
-        .filter(|bit| mask & (1 << bit) != 0)
-        .filter_map(|bit| {
-            let letter = char::from(b'A' + bit);
+        .filter(move |bit| mask & (1 << bit) != 0)
+        .map(|bit| char::from(b'A' + bit))
+}
+
+fn kind(root: &str) -> u32 {
+    let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` is null terminated.
+    unsafe { GetDriveTypeW(wide.as_ptr()) }
+}
+
+fn space(root: &str) -> Option<(u64, u64)> {
+    let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: `wide` is null terminated and the out pointers are valid for the call.
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (ok != 0).then_some((free, total))
+}
+
+/// Reports the drive list as soon as it is known, then again as each network
+/// drive answers. A dead server can take many seconds, so call it off the UI
+/// thread.
+pub fn drives(report: impl Fn(Vec<Drive>)) {
+    let mut list: Vec<Drive> = letters()
+        .filter_map(|letter| {
             let root = format!("{letter}:\\");
-            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
-            let (mut free, mut total) = (0u64, 0u64);
-            // SAFETY: `wide` is null terminated and the out pointers are valid for the call.
-            let ok = unsafe {
-                GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+            let remote = (kind(&root) == DRIVE_REMOTE)
+                .then(|| tern_win::network::target_of(&format!("{letter}:")))
+                .flatten();
+            let size = match remote {
+                // Asked for below, once everything local is on screen.
+                Some(_) => Some((0, 0)),
+                // An empty card reader has no size and is left out.
+                None => space(&root),
             };
-            (ok != 0).then(|| Drive {
+            let (free, total) = size?;
+            let name = match remote.as_deref().and_then(|r| r.rsplit('\\').next()) {
+                Some(share) => format!("{letter}: {share}"),
+                None => format!("{letter}:"),
+            };
+            Some(Drive {
                 path: root.into(),
-                name: format!("{letter}:"),
+                name,
                 free,
                 total,
+                remote,
             })
         })
-        .collect()
+        .collect();
+    report(list.clone());
+    for n in 0..list.len() {
+        if list[n].remote.is_some()
+            && let Some((free, total)) = list[n].path.to_str().and_then(space)
+        {
+            (list[n].free, list[n].total) = (free, total);
+            report(list.clone());
+        }
+    }
 }

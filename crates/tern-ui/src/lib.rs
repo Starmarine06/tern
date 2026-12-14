@@ -99,19 +99,80 @@ const LIGHT: Palette = Palette {
     bad: Color32::from_rgb(0xB8, 0x32, 0x32),
 };
 
-pub fn palette(ctx: &egui::Context) -> Palette {
-    match ctx.theme() {
+/// Accent colours offered in Settings, as seen on a dark background.
+pub const ACCENTS: [(&str, [u8; 3]); 6] = [
+    ("Teal", [0x4F, 0xC9, 0xB8]),
+    ("Blue", [0x5B, 0xA8, 0xFF]),
+    ("Violet", [0xB0, 0x8C, 0xFF]),
+    ("Rose", [0xFF, 0x7A, 0xA8]),
+    ("Amber", [0xFF, 0xB4, 0x4D]),
+    ("Green", [0x7C, 0xD9, 0x6B]),
+];
+
+/// The user's choices on top of light and dark.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Look {
+    pub accent: [u8; 3],
+    /// Pure black instead of dark grey, for OLED screens.
+    pub black: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            accent: ACCENTS[0].1,
+            black: false,
+        }
+    }
+}
+
+fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
+    let part = |x: u8, y: u8| (f32::from(x) * (1.0 - amount) + f32::from(y) * amount) as u8;
+    Color32::from_rgb(part(a.r(), b.r()), part(a.g(), b.g()), part(a.b(), b.b()))
+}
+
+fn tinted(theme: Theme, look: Look) -> Palette {
+    let mut p = match theme {
         Theme::Dark => DARK,
         Theme::Light => LIGHT,
+    };
+    let [r, g, b] = look.accent;
+    let accent = Color32::from_rgb(r, g, b);
+    if theme == Theme::Dark && look.black {
+        p.window = Color32::BLACK;
+        p.surface = Color32::from_rgb(0x0C, 0x0D, 0x10);
+        p.field = Color32::from_rgb(0x1A, 0x1C, 0x22);
+    }
+    // Light backgrounds need a deeper shade to stay readable.
+    p.accent = if theme == Theme::Light {
+        mix(accent, Color32::BLACK, 0.38)
+    } else {
+        accent
+    };
+    p.selected = mix(p.window, p.accent, 0.22);
+    p
+}
+
+fn look_id() -> egui::Id {
+    egui::Id::unique("tern-look")
+}
+
+pub fn palette(ctx: &egui::Context) -> Palette {
+    let look = ctx.data(|d| d.get_temp(look_id())).unwrap_or_default();
+    tinted(ctx.theme(), look)
+}
+
+pub fn set_look(ctx: &egui::Context, look: Look) {
+    ctx.data_mut(|d| d.insert_temp(look_id(), look));
+    for theme in [Theme::Dark, Theme::Light] {
+        ctx.style_mut_of(theme, |style| apply(style, tinted(theme, look)));
     }
 }
 
 /// Call once at startup.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    for (theme, p) in [(Theme::Dark, DARK), (Theme::Light, LIGHT)] {
-        ctx.style_mut_of(theme, |style| apply(style, p));
-    }
+    set_look(ctx, Look::default());
 }
 
 fn fonts() -> FontDefinitions {

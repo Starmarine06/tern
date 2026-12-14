@@ -27,6 +27,8 @@ pub enum Done {
         why: Why,
         result: Result<Report, String>,
     },
+    /// A network dialog closed: the drives may have changed.
+    Network { error: Option<String> },
     Menu {
         result: Result<Chosen, String>,
         target: PathBuf,
@@ -250,6 +252,19 @@ impl Files {
             return;
         }
         let item = self.dir.join(&entry.name);
+        let extension = |n: &str| Path::new(n).extension().map(|e| e.to_ascii_lowercase());
+        if !entry.is_dir
+            && !self.quiet
+            && extension(&entry.name).is_some()
+            && extension(&entry.name) != extension(&name)
+            && !shell::confirm(
+                self.owner,
+                "If you change a file name extension, the file might become unusable.\n\n\
+                 Change it anyway?",
+            )
+        {
+            return;
+        }
         self.run(Op::Rename { item, name }, Why::User, ctx);
     }
 
@@ -328,6 +343,32 @@ impl Files {
                 result,
                 target: first,
             });
+            ctx.request_repaint();
+        });
+    }
+
+    /// The dialogs have their own message loops, so they run off the UI thread.
+    pub fn network_dialog(&mut self, map: bool, ctx: &egui::Context) {
+        let (tx, ctx, owner) = (self.jobs.0.clone(), ctx.clone(), self.owner);
+        std::thread::spawn(move || {
+            if map {
+                tern_win::network::map_drive(owner);
+            } else {
+                tern_win::network::disconnect_drive(owner);
+            }
+            let _ = tx.send(Done::Network { error: None });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn sign_in(&mut self, ctx: &egui::Context) {
+        let (tx, ctx, owner) = (self.jobs.0.clone(), ctx.clone(), self.owner);
+        let share = self.dir.clone();
+        std::thread::spawn(move || {
+            let error = tern_win::network::sign_in(owner, &share)
+                .err()
+                .map(|e| format!("Could not sign in: {e}"));
+            let _ = tx.send(Done::Network { error });
             ctx.request_repaint();
         });
     }
@@ -417,6 +458,11 @@ impl Files {
                         }
                         Err(err) => self.message = Some(err),
                     }
+                }
+                Done::Network { error } => {
+                    self.load_drives(ctx);
+                    self.refresh(ctx);
+                    self.message = error;
                 }
                 Done::Menu { result, target } => match result {
                     Ok(Chosen::Open) => self.go(target, ctx),

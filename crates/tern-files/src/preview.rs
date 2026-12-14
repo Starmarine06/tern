@@ -3,11 +3,12 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Ui, vec2};
 use tern_core::{Kind, human_size};
 use tern_ui::{icon, palette};
+use tern_win::previewer::can_preview;
 
 use crate::Files;
 use crate::list::file_name;
@@ -15,6 +16,44 @@ use crate::view::kind_icon;
 
 /// The most of a text file that is read.
 const HEAD: u64 = 6 * 1024;
+
+/// How long a selection must rest before a document is loaded.
+const REST: Duration = Duration::from_millis(250);
+
+/// A preview drawn by Windows in its own child window.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    path: PathBuf,
+    /// Position and size in pixels.
+    rect: [i32; 4],
+    media: bool,
+}
+
+#[derive(Default)]
+pub struct Live {
+    /// What this frame's pane asked for.
+    wanted: Option<Shown>,
+    shown: Option<Shown>,
+    /// The media file the user pressed play on.
+    playing: Option<PathBuf>,
+    muted: bool,
+    /// The selection and when it was made.
+    resting: Option<(PathBuf, Instant)>,
+}
+
+/// Text and code are shown by Tern itself, which is quicker and themed.
+fn is_document(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let plain = matches!(
+        extension.as_str(),
+        "txt" | "log" | "csv" | "json" | "toml" | "ini"
+    );
+    let code = tern_core::kind_of(&format!("x.{extension}"), false) == Kind::Code;
+    !plain && !code && can_preview(path)
+}
 
 #[derive(Default)]
 pub struct Text {
@@ -110,6 +149,171 @@ impl Files {
         }
     }
 
+    /// Where a preview would go, in the main window's pixels.
+    fn pixels(ui: &Ui, area: egui::Rect) -> [i32; 4] {
+        let scale = ui.ctx().pixels_per_point();
+        [area.left(), area.top(), area.width(), area.height()].map(|v| (v * scale).round() as i32)
+    }
+
+    /// A video or audio file: its picture until play is pressed, then the player.
+    fn media_preview(&mut self, ui: &mut Ui, path: &Path, entry: &tern_core::Entry) {
+        let p = palette(ui.ctx());
+        let width = ui.available_width();
+        let video = entry.kind() == Kind::Video;
+        let height = if video { width * 9.0 / 16.0 } else { 160.0 };
+        let (area, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+        ui.painter().rect_filled(area, 8.0, egui::Color32::BLACK);
+        let started = self.live.playing.as_deref() == Some(path);
+        if started && video {
+            self.live.wanted = Some(Shown {
+                path: path.into(),
+                rect: Self::pixels(ui, area),
+                media: true,
+            });
+        } else {
+            if let Some(texture) = self.picture(path, entry.modified, 512, false) {
+                let full = texture.resolution_vec2();
+                let scale = (area.width() / full.x).min(area.height() / full.y);
+                crate::icons::paint(ui, &texture, area.center(), full.max_elem() * scale, 1.0);
+            }
+            if started {
+                // Sound has nothing to draw, so the player gets a token area.
+                let corner = egui::Rect::from_min_size(area.min, vec2(16.0, 16.0));
+                self.live.wanted = Some(Shown {
+                    path: path.into(),
+                    rect: Self::pixels(ui, corner),
+                    media: true,
+                });
+            }
+        }
+        if !started {
+            ui.painter()
+                .circle_filled(area.center(), 26.0, egui::Color32::from_black_alpha(170));
+            ui.painter().text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                "\u{E768}",
+                egui::FontId::proportional(20.0),
+                egui::Color32::WHITE,
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Play preview")
+            });
+            if response.clicked() {
+                self.live.playing = Some(path.into());
+            }
+            return;
+        }
+        let Some(previewer) = &self.previewer else {
+            return;
+        };
+        let now = previewer
+            .status
+            .lock()
+            .map(|s| s.playback)
+            .unwrap_or_default();
+        let clock = |seconds: f32| format!("{}:{:02}", seconds as u32 / 60, seconds as u32 % 60);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let symbol = if now.playing { "\u{E769}" } else { "\u{E768}" };
+            if ui.button(symbol).clicked() {
+                previewer.toggle();
+            }
+            let sound = if self.live.muted {
+                "\u{E74F}"
+            } else {
+                "\u{E767}"
+            };
+            if ui.button(sound).clicked() {
+                self.live.muted = !self.live.muted;
+                previewer.mute(self.live.muted);
+            }
+            let text = format!("{} / {}", clock(now.position), clock(now.length));
+            ui.label(egui::RichText::new(text).small().color(p.muted));
+        });
+        let mut at = now.position / now.length.max(0.1);
+        ui.spacing_mut().slider_width = width;
+        let slider = egui::Slider::new(&mut at, 0.0..=1.0).show_value(false);
+        if ui.add(slider).changed() {
+            previewer.seek(at);
+        }
+    }
+
+    /// A document Windows can render: PDF, Office, Markdown and so on.
+    fn document_preview(&mut self, ui: &mut Ui, path: &Path) {
+        let p = palette(ui.ctx());
+        let height = (ui.available_height() - 170.0).max(220.0);
+        let size = vec2(ui.available_width(), height);
+        let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter().rect_filled(area, 8.0, p.window);
+        let failed = self.previewer.as_ref().is_some_and(|v| {
+            v.status
+                .lock()
+                .is_ok_and(|s| s.failed.as_deref() == Some(path))
+        });
+        let message = if failed {
+            "Windows couldn't preview this file"
+        } else {
+            "Loading preview…"
+        };
+        ui.painter().text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            message,
+            egui::FontId::proportional(13.0),
+            p.muted,
+        );
+        let since = match &self.live.resting {
+            Some((resting, since)) if resting == path => *since,
+            _ => {
+                let now = Instant::now();
+                self.live.resting = Some((path.into(), now));
+                now
+            }
+        };
+        if failed {
+            return;
+        }
+        if since.elapsed() >= REST {
+            self.live.wanted = Some(Shown {
+                path: path.into(),
+                rect: Self::pixels(ui, area),
+                media: false,
+            });
+        } else {
+            ui.ctx().request_repaint_after(REST);
+        }
+    }
+
+    /// Brings the child window into line with what this frame's pane asked for.
+    pub fn sync_previews(&mut self, ctx: &egui::Context) {
+        let mut wanted = self.live.wanted.take();
+        let Some(previewer) = &self.previewer else {
+            return;
+        };
+        // It sits above everything Tern draws, so it steps aside for menus.
+        if (self.popup.is_some() || egui::Popup::is_any_open(ctx))
+            && let Some(wanted) = &mut wanted
+        {
+            wanted.rect[2] = 0;
+        }
+        if wanted == self.live.shown {
+            return;
+        }
+        match (&wanted, &self.live.shown) {
+            (Some(new), Some(old)) if new.path == old.path && new.media == old.media => {
+                previewer.place(new.rect);
+            }
+            (Some(new), _) if new.media => previewer.media(&new.path, new.rect),
+            (Some(new), _) => previewer.document(&new.path, new.rect),
+            (None, _) => {
+                previewer.hide();
+                self.live.playing = None;
+            }
+        }
+        self.live.shown = wanted;
+    }
+
     pub fn preview_pane(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let lead = self
@@ -146,6 +350,25 @@ impl Files {
         };
         let path = self.dir.join(&entry.name);
         let width = ui.available_width();
+        let rich = self.settings.rich_preview && self.previewer.is_some() && !entry.is_dir;
+        if self
+            .live
+            .playing
+            .as_ref()
+            .is_some_and(|playing| *playing != path)
+        {
+            self.live.playing = None;
+        }
+        if rich && matches!(entry.kind(), Kind::Video | Kind::Music) {
+            self.media_preview(ui, &path, &entry);
+            self.details(ui, &path, &entry);
+            return;
+        }
+        if rich && is_document(&path) {
+            self.document_preview(ui, &path);
+            self.details(ui, &path, &entry);
+            return;
+        }
         let text = matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other)
             .then(|| {
                 let ctx = ui.ctx().clone();
@@ -188,6 +411,12 @@ impl Files {
                 );
             }
         }
+        self.details(ui, &path, &entry);
+    }
+
+    fn details(&mut self, ui: &mut Ui, path: &Path, entry: &tern_core::Entry) {
+        let p = palette(ui.ctx());
+        let muted = |text: String| egui::RichText::new(text).small().color(p.muted);
         ui.add_space(10.0);
         ui.add(egui::Label::new(egui::RichText::new(file_name(&entry.name)).size(16.0)).wrap());
         ui.label(muted(entry.type_label()));

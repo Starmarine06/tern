@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use tern_core::{Kind, human_size};
 use tern_ui::{icon, palette};
+use tern_win::defaults::Takeover;
 use tern_win::dnd::Zone;
 
 use crate::Files;
@@ -124,8 +125,15 @@ impl Files {
             .drives
             .iter()
             .map(|d| {
-                let used = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                let line = format!("{} free of {}", human_size(d.free), human_size(d.total));
+                let used = if d.total == 0 {
+                    0.0
+                } else {
+                    1.0 - d.free as f32 / d.total as f32
+                };
+                let line = match (d.total, &d.remote) {
+                    (0, Some(_)) => "Not reachable".to_owned(),
+                    _ => format!("{} free of {}", human_size(d.free), human_size(d.total)),
+                };
                 (d.name.clone(), (line, used), d.path.clone())
             })
             .collect();
@@ -216,6 +224,7 @@ impl Files {
     pub fn settings_page(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let before = self.settings.clone();
+        let mut failed = None;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -247,6 +256,46 @@ impl Files {
                             ui.radio_value(&mut settings.theme, theme, label);
                         }
                     });
+                    ui.checkbox(&mut settings.black, "Pure black background in dark mode");
+                    ui.add_space(6.0);
+                    ui.label("Accent colour");
+                    ui.horizontal(|ui| {
+                        let windows = tern_win::shell::accent().map(|c| ("Windows", c));
+                        let choices = tern_ui::ACCENTS.into_iter().map(Some).chain([windows]);
+                        for (n, choice) in choices.enumerate() {
+                            let Some((name, [r, g, b])) = choice else {
+                                continue;
+                            };
+                            let size = vec2(30.0, 30.0);
+                            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                            let color = egui::Color32::from_rgb(r, g, b);
+                            ui.painter().circle_filled(rect.center(), 10.0, color);
+                            if settings.accent == n {
+                                ui.painter()
+                                    .circle_stroke(rect.center(), 13.5, (2.0, p.text));
+                            }
+                            response.widget_info(|| {
+                                WidgetInfo::labeled(Role::Button, true, format!("{name} accent"))
+                            });
+                            if response.on_hover_text(name).clicked() {
+                                settings.accent = n;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Row spacing");
+                        for (n, label) in ["Compact", "Comfortable", "Roomy"].iter().enumerate() {
+                            ui.radio_value(&mut settings.density, n, *label);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Text and icon size");
+                        for zoom in [90, 100, 115, 130] {
+                            ui.radio_value(&mut settings.zoom, zoom, format!("{zoom}%"));
+                        }
+                    });
+                    ui.checkbox(&mut settings.stripes, "Shade every other row");
                 });
                 section(ui, "Files", &mut |ui| {
                     ui.checkbox(&mut settings.show_hidden, "Show hidden files");
@@ -264,6 +313,26 @@ impl Files {
                 section(ui, "Startup", &mut |ui| {
                     ui.radio_value(&mut settings.start_home, true, "Open on Home");
                     ui.radio_value(&mut settings.start_home, false, "Open in my user folder");
+                });
+                section(ui, "Default file manager", &mut |ui| {
+                    let takeover = Takeover::default();
+                    let mut on = takeover.is_on();
+                    let text = "Open folders and Win+E in Tern";
+                    if ui.checkbox(&mut on, text).changed() {
+                        let done = if on {
+                            tern_win::defaults::enable().map(drop)
+                        } else {
+                            takeover.turn_off()
+                        };
+                        if let Err(err) = done {
+                            failed = Some(format!("Could not change the default: {err}"));
+                        }
+                    }
+                    note(
+                        ui,
+                        "Untick to give Explorer back. If Tern will not start, double-click \
+                         %LOCALAPPDATA%\\Tern\\restore-explorer.reg.",
+                    );
                 });
                 section(ui, "Pinned folders", &mut |ui| {
                     if settings.pins.is_empty() {
@@ -283,8 +352,11 @@ impl Files {
                     }
                 });
             });
+        if failed.is_some() {
+            self.message = failed;
+        }
         if self.settings != before {
-            ui.ctx().set_theme(self.settings.theme);
+            self.apply_look(ui.ctx());
             self.save_settings();
         }
     }

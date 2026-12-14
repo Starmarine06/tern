@@ -46,6 +46,8 @@ enum Page {
     Home,
     Gallery,
     Settings,
+    /// The shares of a `\\\\server`.
+    Server,
     /// Results for what is typed in the search box.
     Search,
 }
@@ -63,6 +65,7 @@ struct Files {
     tabs: Vec<tabs::Tab>,
     active: usize,
     next_tab: u64,
+    closed: Vec<tabs::Tab>,
     /// One file of each type, whose icon stands for the rest.
     icon_samples: HashMap<String, PathBuf>,
     dir: PathBuf,
@@ -125,6 +128,9 @@ struct Files {
     thumbs: thumbs::Thumbs,
     pictures: HashMap<thumbs::Key, Picture>,
     text_preview: preview::Text,
+    /// Hosts document and video previews; none without a real window.
+    previewer: Option<tern_win::previewer::Previewer>,
+    live: preview::Live,
 }
 
 impl Files {
@@ -134,13 +140,6 @@ impl Files {
         settings_file: Option<PathBuf>,
         ctx: &egui::Context,
     ) -> Self {
-        let (tx, drives_loading) = channel();
-        let ctx2 = ctx.clone();
-        std::thread::spawn(move || {
-            // Fails only if the window closed first.
-            let _ = tx.send(places::drives());
-            ctx2.request_repaint();
-        });
         let wake = ctx.clone();
         let index_file = settings_file.as_ref().and_then(|_| {
             let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
@@ -150,6 +149,7 @@ impl Files {
             tabs: vec![tabs::Tab::new(0, dir.clone())],
             active: 0,
             next_tab: 1,
+            closed: Vec::new(),
             icon_samples: HashMap::new(),
             path_text: String::new(),
             editing_path: false,
@@ -161,8 +161,8 @@ impl Files {
             shown: Vec::new(),
             query: String::new(),
             searcher: search::Searcher::new(places::fixed_roots(), index_file),
-            sort_by: SortBy::Name,
-            ascending: true,
+            sort_by: [SortBy::Name, SortBy::Size, SortBy::Modified][settings.sort],
+            ascending: settings.ascending,
             selection: Selection::default(),
             scroll_to_selected: false,
             loading: None,
@@ -171,7 +171,7 @@ impl Files {
             timing: String::new(),
             places: places::folders(),
             drives: Vec::new(),
-            drives_loading: Some(drives_loading),
+            drives_loading: None,
             settings,
             settings_file,
             renaming: None,
@@ -198,7 +198,10 @@ impl Files {
             thumbs: thumbs::Thumbs::new(move || wake.request_repaint()),
             pictures: HashMap::new(),
             text_preview: preview::Text::default(),
+            previewer: None,
+            live: preview::Live::default(),
         };
+        app.load_drives(ctx);
         app.load(dir, ctx);
         app
     }
@@ -211,6 +214,7 @@ impl Files {
             Some(HOME) => Page::Home,
             Some(GALLERY) => Page::Gallery,
             Some(SETTINGS) => Page::Settings,
+            _ if tern_win::network::server_of(&self.dir).is_some() => Page::Server,
             _ => Page::Folder,
         }
     }
@@ -218,6 +222,20 @@ impl Files {
     /// The folder on screen, if it is one. Paste and "New" need this.
     fn folder(&self) -> Option<PathBuf> {
         (self.page() == Page::Folder).then(|| self.dir.clone())
+    }
+
+    /// Lists the drives in the background, updating as network ones answer.
+    fn load_drives(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            places::drives(|list| {
+                // Fails only if a newer listing replaced this one.
+                let _ = tx.send(list);
+                ctx.request_repaint();
+            });
+        });
+        self.drives_loading = Some(rx);
     }
 
     /// Reads the page on another thread so a slow drive never freezes the window.
@@ -238,6 +256,12 @@ impl Files {
                 Page::Gallery => Ok(dirs::picture_dir()
                     .map(|root| tern_core::media(&root, 5000))
                     .unwrap_or_default()),
+                Page::Server => tern_win::network::server_of(&target)
+                    .map_or_else(
+                        || Ok(Vec::new()),
+                        |server| tern_win::network::shares(&server),
+                    )
+                    .map(|found| found.iter().map(|s| tern_core::share_entry(s)).collect()),
                 // Searches run elsewhere.
                 Page::Settings | Page::Search => Ok(Vec::new()),
             };
@@ -347,8 +371,14 @@ impl Files {
     }
 
     fn go_to_typed(&mut self, ctx: &egui::Context) {
-        let target = PathBuf::from(self.path_text.trim().trim_matches('"'));
-        if target.is_dir() {
+        let typed = tern_core::expand(self.path_text.trim().trim_matches('"'));
+        let target = if typed.to_lowercase().starts_with("shell:") {
+            tern_win::shell::resolve(&typed).unwrap_or_else(|| typed.clone().into())
+        } else {
+            PathBuf::from(typed)
+        };
+        // Checking a server can take a while, so a network path is simply opened.
+        if target.to_string_lossy().starts_with("\\\\") || target.is_dir() {
             self.go(target, ctx);
         } else {
             self.message = Some(format!("Not a folder: {}", target.display()));
@@ -387,10 +417,49 @@ impl Files {
         self.refresh_view();
     }
 
+    fn remember_sort(&mut self) {
+        self.settings.sort = match self.sort_by {
+            SortBy::Name => 0,
+            SortBy::Size => 1,
+            SortBy::Modified => 2,
+        };
+        self.settings.ascending = self.ascending;
+        self.save_settings();
+    }
+
     fn select_names(&mut self, names: &[String]) {
         let names: HashSet<&str> = names.iter().map(String::as_str).collect();
         let found = (0..self.entries.len()).filter(|&i| names.contains(&*self.entries[i].name));
         self.selection.set(found);
+    }
+
+    /// Applies the look chosen in Settings.
+    fn apply_look(&self, ctx: &egui::Context) {
+        let accent = tern_ui::ACCENTS
+            .get(self.settings.accent)
+            .map(|a| a.1)
+            .or_else(tern_win::shell::accent)
+            .unwrap_or(tern_ui::ACCENTS[0].1);
+        let black = self.settings.black;
+        tern_ui::set_look(ctx, tern_ui::Look { accent, black });
+        ctx.set_theme(self.settings.theme);
+        ctx.set_zoom_factor(self.settings.zoom as f32 / 100.0);
+    }
+
+    fn remember_window(&mut self, ctx: &egui::Context) {
+        let (closing, size) = ctx.input(|i| {
+            let view = i.viewport();
+            let maximised = view.maximized.unwrap_or(false);
+            (
+                view.close_requested(),
+                view.inner_rect.filter(|_| !maximised).map(|r| r.size()),
+            )
+        });
+        if closing && let Some(size) = size {
+            let zoom = self.settings.zoom as f32 / 100.0;
+            self.settings.window = ((size.x * zoom) as u32, (size.y * zoom) as u32);
+            self.save_settings();
+        }
     }
 
     fn save_settings(&mut self) {
@@ -402,9 +471,8 @@ impl Files {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
-        if let Some(Ok(drives)) = self.drives_loading.as_ref().map(Receiver::try_recv) {
+        while let Some(Ok(drives)) = self.drives_loading.as_ref().map(Receiver::try_recv) {
             self.drives = drives;
-            self.drives_loading = None;
         }
         self.receive_jobs(ctx);
         self.receive_drops(ctx);
@@ -493,24 +561,35 @@ impl Files {
             .show(ui, |ui| self.sidebar(ui));
         // The pane gives way first when the window is narrow.
         if self.settings.preview && self.page() != Page::Settings && ui.available_width() > 640.0 {
-            egui::Panel::right("preview")
-                .exact_size(270.0)
-                .resizable(false)
+            let widest = (ui.available_width() - 360.0).max(240.0);
+            let shown = egui::Panel::right("preview")
+                .default_size(self.settings.preview_width as f32)
+                .size_range(240.0..=widest)
+                .resizable(true)
                 .show_separator_line(false)
                 .frame(bar(p.surface, 14, 10))
                 .show(ui, |ui| self.preview_pane(ui));
+            // Saved once the drag ends, not on every frame of it.
+            let width = shown.response.rect.width().round() as u32;
+            let settled = !ctx.input(|i| i.pointer.any_down());
+            if settled && width.abs_diff(self.settings.preview_width) > 2 {
+                self.settings.preview_width = width;
+                self.save_settings();
+            }
         }
         egui::CentralPanel::default_margins()
             .frame(bar(p.window, 8, 4))
             .show(ui, |ui| match self.page() {
-                Page::Folder => self.folder_page(ui),
+                Page::Folder | Page::Server => self.folder_page(ui),
                 Page::Home => self.home_page(ui),
                 Page::Gallery => self.gallery_page(ui),
                 Page::Settings => self.settings_page(ui),
                 Page::Search => self.search_page(ui),
             });
         self.context_popup(&ctx);
+        self.sync_previews(&ctx);
         self.publish_zones(&ctx);
+        self.remember_window(&ctx);
     }
 }
 
@@ -520,7 +599,26 @@ impl eframe::App for Files {
     }
 }
 
+/// A folder Windows passed us. Quoting a drive root, `"C:\"`, arrives as `C:"`.
+fn folder_argument(arg: std::ffi::OsString) -> PathBuf {
+    match arg.to_str().and_then(|a| a.strip_suffix('"')) {
+        Some(drive) => format!("{drive}\\").into(),
+        None => arg.into(),
+    }
+}
+
 fn main() -> eframe::Result {
+    // Recovery switches, so Explorer can be put back without opening a window.
+    if let Some(arg) = std::env::args().nth(1) {
+        let done = match arg.as_str() {
+            "--make-default" => Some(tern_win::defaults::enable().map(drop)),
+            "--restore-explorer" => Some(tern_win::defaults::Takeover::default().turn_off()),
+            _ => None,
+        };
+        if let Some(result) = done {
+            std::process::exit(i32::from(result.is_err()));
+        }
+    }
     let settings_file = settings::default_file();
     let mut settings = settings_file
         .as_deref()
@@ -532,16 +630,25 @@ fn main() -> eframe::Result {
             Some("--light") => settings.theme = egui::ThemePreference::Light,
             Some("--dark") => settings.theme = egui::ThemePreference::Dark,
             // A folder on the command line is how Windows will hand folders to us later.
-            _ => start = Some(PathBuf::from(arg)),
+            _ => start = Some(folder_argument(arg)),
         }
     }
     let start = start.unwrap_or_else(|| match dirs::home_dir() {
         Some(home) if !settings.start_home => home,
         _ => HOME.into(),
     });
+    // A file opens its folder with the file selected.
+    let mut chosen = None;
+    let start = match (start.is_file(), start.parent(), start.file_name()) {
+        (true, Some(folder), Some(name)) => {
+            chosen = Some(name.to_string_lossy().into_owned());
+            folder.to_path_buf()
+        }
+        _ => start,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 720.0])
+            .with_inner_size([settings.window.0 as f32, settings.window.1 as f32])
             .with_min_inner_size([640.0, 360.0])
             // Our own drop target replaces the toolkit's, which can't move files.
             .with_drag_and_drop(false)
@@ -553,10 +660,15 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             tern_ui::install(&cc.egui_ctx);
-            cc.egui_ctx.set_theme(settings.theme);
             let mut files = Files::new(start, settings, settings_file, &cc.egui_ctx);
+            files.apply_look(&cc.egui_ctx);
+            files.select_after.extend(chosen);
             if let Ok(RawWindowHandle::Win32(window)) = cc.window_handle().map(|h| h.as_raw()) {
                 files.owner = window.hwnd.get();
+                let redraw = cc.egui_ctx.clone();
+                files.previewer = tern_win::previewer::Previewer::new(files.owner, move || {
+                    redraw.request_repaint();
+                });
                 let wake = cc.egui_ctx.clone();
                 let board = files.board.clone();
                 if let Err(err) = dnd::register(files.owner, board, move || wake.request_repaint())

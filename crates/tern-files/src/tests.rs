@@ -390,6 +390,20 @@ fn our_menu_opens_acts_and_closes_and_every_page_draws() {
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
     harness.step();
     assert_eq!(harness.state().1.busy, 0, "nothing can be created on Home");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    settle(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    settle(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.tabs.len(), 2, "the closed tab came back");
+
+    harness.get_by_label("Settings").click();
+    settle(&mut harness);
+    harness.get_by_label("Rose accent").click();
+    harness.step();
+    assert_eq!(harness.state().1.settings.accent, 3);
+
     for dir in [HOME, GALLERY, SETTINGS] {
         assert!(!std::path::Path::new(dir).exists());
     }

@@ -225,6 +225,7 @@ impl Files {
             Page::Gallery => Some("Gallery"),
             Page::Settings => Some("Settings"),
             Page::Search => Some("Search results"),
+            Page::Server => None,
         };
         if let Some(title) = title {
             bar.label(title);
@@ -236,6 +237,7 @@ impl Files {
 
         let mut parts: Vec<PathBuf> = self.dir.ancestors().map(PathBuf::from).collect();
         parts.reverse();
+        parts.retain(|p| !p.as_os_str().is_empty() && p.as_os_str() != "\\\\");
         // Keep the drive and the last few folders, which is what people aim for.
         let room = ((inner.width() / 130.0) as usize).clamp(1, 5);
         let hidden = parts.len().saturating_sub(room + 1);
@@ -376,7 +378,15 @@ impl Files {
         let drives: Vec<_> = self
             .drives
             .iter()
-            .map(|d| (d.name.clone(), d.free, d.total, d.path.clone()))
+            .map(|d| {
+                (
+                    d.name.clone(),
+                    d.free,
+                    d.total,
+                    d.path.clone(),
+                    d.remote.clone(),
+                )
+            })
             .collect();
         // Pinned to the bottom, so a short window can't push it out of sight.
         egui::Panel::bottom("settings-link")
@@ -399,7 +409,7 @@ impl Files {
                     self.side_item(ui, icon::PIN, &name, pin.clone());
                 }
                 ui.add_space(10.0);
-                for (name, free, total, path) in drives {
+                for (name, free, total, path, remote) in drives {
                     let size = vec2(ui.available_width(), 42.0);
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                     highlight(ui, rect, &response, path == self.dir, p);
@@ -411,10 +421,17 @@ impl Files {
                     }
                     let x = rect.left() + 36.0;
                     let width = rect.width() - 46.0;
-                    let label = format!("{name}  {} free", human_size(free));
+                    let label = match (total, &remote) {
+                        (0, Some(_)) => format!("{name}  (not reachable)"),
+                        _ => format!("{name}  {} free", human_size(free)),
+                    };
                     text(ui, pos2(x, top + 15.0), width, &label, 13.0, p.text);
                     let bar = Rect::from_min_size(pos2(x, top + 29.0), vec2(width, 4.0));
-                    let used = 1.0 - free as f32 / total.max(1) as f32;
+                    let used = if total == 0 {
+                        0.0
+                    } else {
+                        1.0 - free as f32 / total as f32
+                    };
                     ui.painter().rect_filled(bar, CornerRadius::same(2), p.line);
                     let fill = Rect::from_min_size(bar.min, vec2(width * used, 4.0));
                     let color = if used > 0.9 { p.bad } else { p.accent };
@@ -424,9 +441,26 @@ impl Files {
                         rect: [rect.left(), top, rect.right(), rect.bottom()],
                         folder: path.clone(),
                     });
+                    let response = match &remote {
+                        Some(share) => response.on_hover_text(share),
+                        None => response,
+                    };
                     if response.clicked() {
                         let ctx = ui.ctx().clone();
                         self.go(path, &ctx);
+                    }
+                }
+                let mapped = self.drives.iter().any(|d| d.remote.is_some());
+                for (label, map) in [
+                    ("Map network drive…", true),
+                    ("Disconnect network drive…", false),
+                ] {
+                    if !map && !mapped {
+                        continue;
+                    }
+                    let link = egui::RichText::new(label).small().color(p.muted);
+                    if ui.add(egui::Button::new(link).frame(false)).clicked() {
+                        self.network_dialog(map, ui.ctx());
                     }
                 }
             });

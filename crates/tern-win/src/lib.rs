@@ -2,9 +2,12 @@
 //! engine, the file clipboard and the right-click menu.
 
 pub mod clipboard;
+pub mod defaults;
 pub mod dnd;
 pub mod menu;
+pub mod network;
 pub mod ops;
+pub mod previewer;
 pub mod shell;
 pub mod thumbs;
 

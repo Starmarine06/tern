@@ -19,7 +19,12 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - Windows' own progress, name clash, admin and delete dialogs
 - Faster copy for folders of many small files
 - Refreshes when other programs change the folder
-- Light and dark, or following Windows
+- Light and dark, accent colours, pure black, row spacing, text size
+- Previews inside PDF, Office and Markdown files; video and audio playback
+- Mapped drives, \\server\share paths, a server's shares, map and disconnect, sign in
+- Opens folders and drives for Windows (Settings, Default file manager)
+- Reopen a closed tab; %variables% and shell: in the address bar
+- Warns when a rename changes the extension; remembers window size and sort
 - Tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, middle-click, drag to reorder, drop files on a tab
 - Windows' own file, folder and drive icons, with picture thumbnails in the list
 
@@ -28,19 +33,21 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - The sidebar pins folders, but pins can't be reordered.
 
 ## Needed before it can replace Explorer
-- Thumbnail views for any folder
-- Icon, list and tile views
-- Search inside file contents, and by size or date
-- This PC, Recycle Bin, network locations, phones and cameras
+Blocks daily use
+- Win+E (registry set, Explorer still answered it; recheck after signing out)
+- "Show in folder" from browsers and other apps (they call Explorer directly)
+- This PC, Recycle Bin, and phones or cameras
 - Zip files opened like folders
-- Drag a tab out into its own window, reopen a closed tab
-- Remember window size, sort and view
-- Resize and choose columns
-- Warning when a rename changes the extension
-- %variables% and shell: paths in the address bar
+- Open and Save dialogs stay Explorer's (Windows offers no way to replace them)
+- An installer, an updater and a signed build
+
+Noticed within a week
+- Icon, list and tile views
+- Network neighbourhood browsing
+- Search inside file contents, and by size or date
+- Choose and resize columns
 - OneDrive sync status marks
-- Open folders from other programs and Win+E in Tern
-- Right-button drag with a choice menu, and spring-loaded folders
+- Right-button drag menu, spring-loaded folders, dragging a tab out
 
 ## Beyond the file window
 - Taskbar, Start, tray, notifications area, desktop icons, Win key shortcuts

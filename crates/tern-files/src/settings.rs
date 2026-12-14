@@ -12,6 +12,21 @@ pub struct Settings {
     pub fast_copy: bool,
     pub start_home: bool,
     pub pins: Vec<PathBuf>,
+    /// Index into `tern_ui::ACCENTS`, or one past it for the Windows colour.
+    pub accent: usize,
+    pub black: bool,
+    /// 0 compact, 1 comfortable, 2 roomy.
+    pub density: usize,
+    /// Percent.
+    pub zoom: u32,
+    pub stripes: bool,
+    pub rich_preview: bool,
+    pub preview_width: u32,
+    /// Window size in points.
+    pub window: (u32, u32),
+    /// 0 name, 1 size, 2 date.
+    pub sort: usize,
+    pub ascending: bool,
 }
 
 impl Default for Settings {
@@ -23,6 +38,16 @@ impl Default for Settings {
             fast_copy: true,
             start_home: true,
             pins: Vec::new(),
+            accent: 0,
+            black: false,
+            density: 1,
+            zoom: 100,
+            stripes: false,
+            rich_preview: true,
+            preview_width: 320,
+            window: (1180, 720),
+            sort: 0,
+            ascending: true,
         }
     }
 }
@@ -49,6 +74,20 @@ impl Settings {
                 "fast_copy" => settings.fast_copy = on,
                 "start_home" => settings.start_home = on,
                 "pin" => settings.pins.push(value.into()),
+                "black" => settings.black = on,
+                "stripes" => settings.stripes = on,
+                "rich_preview" => settings.rich_preview = on,
+                "ascending" => settings.ascending = on,
+                // Numbers are clamped so a hand-edited file can't break the window.
+                "accent" => settings.accent = value.parse().unwrap_or(0).min(6),
+                "density" => settings.density = value.parse().unwrap_or(1).min(2),
+                "sort" => settings.sort = value.parse().unwrap_or(0).min(2),
+                "zoom" => settings.zoom = value.parse().unwrap_or(100).clamp(80, 160),
+                "preview_width" => {
+                    settings.preview_width = value.parse().unwrap_or(320).clamp(240, 900);
+                }
+                "width" => settings.window.0 = value.parse().unwrap_or(1180).clamp(640, 8000),
+                "height" => settings.window.1 = value.parse().unwrap_or(720).clamp(360, 8000),
                 // Written by a newer version.
                 _ => {}
             }
@@ -66,6 +105,21 @@ impl Settings {
             "theme={theme}\nshow_hidden={}\npreview={}\nfast_copy={}\nstart_home={}\n",
             self.show_hidden, self.preview, self.fast_copy, self.start_home
         );
+        text.push_str(&format!(
+            "accent={}\nblack={}\ndensity={}\nzoom={}\nstripes={}\nrich_preview={}\n\
+             preview_width={}\nwidth={}\nheight={}\nsort={}\nascending={}\n",
+            self.accent,
+            self.black,
+            self.density,
+            self.zoom,
+            self.stripes,
+            self.rich_preview,
+            self.preview_width,
+            self.window.0,
+            self.window.1,
+            self.sort,
+            self.ascending
+        ));
         for pin in &self.pins {
             text.push_str(&format!("pin={}\n", pin.display()));
         }
@@ -98,6 +152,16 @@ mod tests {
             fast_copy: false,
             start_home: false,
             pins: vec!["C:\\a=b".into(), "D:\\x y".into()],
+            accent: 3,
+            black: true,
+            density: 2,
+            zoom: 115,
+            stripes: true,
+            rich_preview: false,
+            preview_width: 500,
+            window: (900, 600),
+            sort: 2,
+            ascending: false,
         };
         let text = settings.to_text() + "from_the_future=1\n";
         assert_eq!(Settings::parse(&text), settings);

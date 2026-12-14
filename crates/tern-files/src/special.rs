@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use tern_core::{Entry, archive, recycle};
+use tern_core::archive::{self, Change};
+use tern_core::{Entry, recycle};
 use tern_win::ops::Op;
-use tern_win::shell;
+use tern_win::{namespace, shell};
 
 use crate::actions::{Done, Why};
 use crate::places::fixed_roots;
@@ -42,6 +43,36 @@ pub fn recycled() -> (Vec<Entry>, HashMap<String, Label>) {
         })
         .collect();
     (entries, labels)
+}
+
+/// Shell items as entries: the parsing name identifies, the label is shown.
+pub fn shell_entries(items: Vec<namespace::Item>) -> (Vec<Entry>, HashMap<String, Label>) {
+    let mut labels = HashMap::new();
+    let entries = items
+        .into_iter()
+        .map(|item| {
+            let mut entry = Entry::plain(item.parsing.clone(), item.folder, 0);
+            entry.key = item.name.to_lowercase();
+            let label = Label {
+                name: item.name,
+                from: PathBuf::new(),
+            };
+            labels.insert(item.parsing, label);
+            entry
+        })
+        .collect();
+    (entries, labels)
+}
+
+/// A device folder's place in the history: its name for titles, then the
+/// parsing name. Neither can contain `|`.
+pub fn device_dir(name: &str, parsing: &str) -> PathBuf {
+    format!("shell|{name}|{parsing}").into()
+}
+
+/// The name and parsing name of a device folder.
+pub fn device_parts(dir: &Path) -> Option<(&str, &str)> {
+    dir.to_str()?.strip_prefix("shell|")?.split_once('|')
 }
 
 /// Where files taken out of a zip for opening or copying are put.
@@ -83,6 +114,68 @@ impl Files {
                 Vec::new()
             }
         }
+    }
+
+    /// Changes the zip on screen in the background, then selects `made`.
+    fn change_zip(
+        &mut self,
+        made: String,
+        ctx: &egui::Context,
+        change: impl FnOnce(&Path, &str) -> std::io::Result<()> + Send + 'static,
+    ) {
+        let Some((zip, folder)) = self.zip.clone() else {
+            return;
+        };
+        // Changes to a zip taken out of another would be lost with the copy.
+        if zip.starts_with(std::env::temp_dir().join("Tern")) {
+            self.rename_after = false;
+            self.message = Some("This zip is inside another. Extract it first to change it".into());
+            return;
+        }
+        self.task(made, ctx, move || change(&zip, &folder));
+    }
+
+    pub fn add_to_zip(&mut self, items: Vec<PathBuf>, ctx: &egui::Context) {
+        let Some(first) = items.first().and_then(|p| p.file_name()) else {
+            return;
+        };
+        let made = self.dir.join(first).to_string_lossy().into_owned();
+        let made = crate::list::file_name(&made).to_owned();
+        self.change_zip(made, ctx, move |zip, folder| {
+            archive::change(zip, folder, Change::Add(&items))
+        });
+    }
+
+    pub fn delete_from_zip(&mut self, ctx: &egui::Context) {
+        let names: Vec<String> = self
+            .selected_paths()
+            .iter()
+            .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        let question = format!(
+            "Delete {} item(s) from the zip? This can't be undone.",
+            names.len()
+        );
+        if names.is_empty() || (!self.quiet && !shell::confirm(self.owner, &question)) {
+            return;
+        }
+        self.change_zip(String::new(), ctx, move |zip, folder| {
+            archive::change(zip, folder, Change::Delete(&names))
+        });
+    }
+
+    pub fn rename_in_zip(&mut self, from: String, to: String, ctx: &egui::Context) {
+        self.change_zip(to.clone(), ctx, move |zip, folder| {
+            archive::change(zip, folder, Change::Rename(&from, &to))
+        });
+    }
+
+    pub fn new_folder_in_zip(&mut self, ctx: &egui::Context) {
+        let name = tern_core::unique_name(&self.entries, "New folder", "");
+        self.rename_after = true;
+        self.change_zip(name.clone(), ctx, move |zip, folder| {
+            archive::change(zip, folder, Change::NewFolder(&name))
+        });
     }
 
     /// Unpacks the folder on screen beside the zip, then shows it.
@@ -167,11 +260,35 @@ impl Files {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
         match self.page() {
+            Page::Network => {
+                self.go(path_of_entry(&self.entries[index]), ctx);
+                true
+            }
+            Page::Device if is_dir => {
+                let entry = &self.entries[index];
+                let dir = device_dir(self.label(entry), &entry.name);
+                self.go(dir, ctx);
+                true
+            }
+            Page::Device => {
+                self.message = Some("Copy it to this PC first, then open it".into());
+                true
+            }
             Page::Bin => {
                 self.message = Some("Restore it first, then open it".into());
                 true
             }
             Page::Zip if is_dir => false,
+            // A zip inside a zip is taken out and opened here, not by Windows.
+            Page::Zip if is_zip => {
+                self.selection.only(index);
+                let outer = self.dir.clone();
+                if let Some(copy) = self.extract_selection().into_iter().next() {
+                    self.outer.insert(copy.clone(), outer);
+                    self.go(copy, ctx);
+                }
+                true
+            }
             Page::Zip => {
                 self.selection.only(index);
                 if let Some(file) = self.extract_selection().first()
@@ -189,6 +306,10 @@ impl Files {
             _ => false,
         }
     }
+}
+
+fn path_of_entry(entry: &Entry) -> PathBuf {
+    PathBuf::from(&entry.name)
 }
 
 fn drop_record(data: &Path) {

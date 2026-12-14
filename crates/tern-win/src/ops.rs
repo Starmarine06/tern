@@ -333,6 +333,13 @@ fn drop_recycle_record(recycled: &Path) {
     let Some(name) = recycled.file_name().and_then(|n| n.to_str()) else {
         return;
     };
+    if !recycled
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("$recycle.bin")
+    {
+        return;
+    }
     if let Some(rest) = name.strip_prefix("$R")
         && !recycled.exists()
     {

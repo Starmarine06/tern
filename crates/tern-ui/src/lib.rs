@@ -51,6 +51,9 @@ pub mod icon {
     pub const KEPT: &str = "\u{E73E}";
     pub const VIEW: &str = "\u{E80A}";
     pub const RESTORE: &str = "\u{E845}";
+    pub const NETWORK: &str = "\u{E968}";
+    pub const PHONE: &str = "\u{E8EA}";
+    pub const LOCK: &str = "\u{E72E}";
     pub const NEW_FOLDER: &str = "\u{E8F4}";
     pub const CUT: &str = "\u{E8C6}";
     pub const COPY: &str = "\u{E8C8}";

@@ -545,11 +545,25 @@ fn a_zip_opens_like_a_folder_and_stays_read_only() {
         "nothing can be pasted in"
     );
 
+    // Rename, then delete, inside the archive.
     harness.get_by_label("readme.txt").click();
     harness.step();
-    harness.key_press(Key::Delete);
+    harness.key_press(Key::F2);
     harness.step();
-    assert_eq!(harness.state().1.busy, 0);
+    harness.step();
+    harness.event(egui::Event::Text("notes".into()));
+    harness.step();
+    harness.key_press(Key::Enter);
+    wait_for(&mut harness, |f| {
+        f.busy == 0 && names(f) == ["inner", "notes.txt"]
+    });
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    wait_for(&mut harness, |f| f.busy == 0 && f.renaming.is_some());
+    harness.key_press(Key::Escape);
+    harness.step();
+    harness.step();
+    harness.get_by_label("notes.txt").click();
+    harness.step();
     let taken = harness.state_mut().1.extract_selection();
     assert_eq!(fs::read_to_string(&taken[0]).unwrap(), "zipped");
 
@@ -694,5 +708,249 @@ fn the_window_buttons_sit_on_the_tab_row() {
         "room to drag"
     );
     drop(areas);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn each_folder_keeps_its_own_view() {
+    let root = std::env::temp_dir().join(format!("tern-ui-view-{}", std::process::id()));
+    fs::create_dir_all(root.join("pics")).unwrap();
+    let mut harness = open_in(&root);
+    let go = |harness: &mut Harness<'_, (bool, Files)>, to: std::path::PathBuf| {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().1.go(to, &ctx);
+        settle(harness);
+    };
+
+    go(&mut harness, root.join("pics"));
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Num6);
+    harness.step();
+    go(&mut harness, root.clone());
+    assert_eq!(
+        harness.state().1.settings.view,
+        0,
+        "the parent is untouched"
+    );
+    go(&mut harness, root.join("pics"));
+    assert_eq!(harness.state().1.settings.view, 5);
+
+    harness.state_mut().1.view_everywhere();
+    go(&mut harness, root.clone());
+    assert_eq!(harness.state().1.settings.view, 5);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_device_folder_lists_through_the_shell_and_is_guarded() {
+    let root = std::env::temp_dir().join(format!("tern-ui-device-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("photo.jpg"), "x").unwrap();
+    let mut harness = open_in(&root);
+    // No phone is attached, so an ordinary folder stands in for one.
+    let dir = crate::special::device_dir("My phone", root.to_str().unwrap());
+    let ctx = harness.ctx.clone();
+    harness.state_mut().1.go(dir, &ctx);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.page(), Page::Device);
+    harness.get_by_label("Tab My phone");
+    harness.get_by_label("photo.jpg").click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    harness.step();
+    assert_eq!(harness.state().1.busy, 0);
+    assert!(
+        root.join("photo.jpg").exists(),
+        "nothing is deleted on a device"
+    );
+    assert!(harness.state().1.folder().is_none());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dragging_a_tab_away_tears_it_off_but_along_the_row_does_not() {
+    use crate::tabs::torn;
+    let tab = egui::Rect::from_min_size(egui::pos2(8.0, 6.0), egui::vec2(200.0, 32.0));
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+    assert!(
+        !torn(egui::pos2(500.0, 20.0), tab, window),
+        "sideways reorders"
+    );
+    assert!(!torn(egui::pos2(100.0, 60.0), tab, window));
+    assert!(torn(egui::pos2(100.0, 200.0), tab, window));
+    assert!(
+        torn(egui::pos2(100.0, -30.0), tab, window),
+        "above the window"
+    );
+    assert!(torn(egui::pos2(1200.0, 20.0), tab, window), "beside it");
+}
+
+#[test]
+fn a_zip_inside_a_zip_opens_in_tern_and_up_goes_back() {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("tern-ui-nested-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let options = zip::write::SimpleFileOptions::default();
+    let mut inner = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    inner.start_file("core.txt", options).unwrap();
+    inner.write_all(b"deep").unwrap();
+    let inner = inner.finish().unwrap().into_inner();
+    let path = root.join("outer.zip");
+    let mut outer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    outer.start_file("inner.zip", options).unwrap();
+    outer.write_all(&inner).unwrap();
+    outer.finish().unwrap();
+    let mut harness = open_in(&root);
+
+    for name in ["outer.zip", "inner.zip"] {
+        harness.get_by_label(name).click();
+        harness.step();
+        harness.key_press(Key::Enter);
+        settle(&mut harness);
+        assert_eq!(harness.state().1.page(), Page::Zip, "{name}");
+    }
+    assert_eq!(names(&harness.state().1), ["core.txt"]);
+
+    // Nothing is changed in the temporary copy.
+    harness.get_by_label("core.txt").click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    harness.step();
+    assert_eq!(harness.state().1.busy, 0);
+    assert!(harness.state().1.message.is_some());
+
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, path);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn many_files_are_renamed_in_one_go_and_undone_in_one_go() {
+    let root = std::env::temp_dir().join(format!("tern-ui-bulk-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    for name in ["b.txt", "a.txt"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let mut harness = open_in(&root);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.step();
+    harness.key_press(Key::F2);
+    harness.step();
+    harness.step();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "New name")
+        .focus();
+    harness.step();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "New name")
+        .type_text("trip ##");
+    harness.step();
+    harness.step();
+    harness.get_by_label("Rename 2 files").click();
+    wait_for(&mut harness, |f| {
+        f.busy == 0 && names(f) == ["trip 01.txt", "trip 02.txt"]
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("trip 01.txt")).unwrap(),
+        "a.txt"
+    );
+    assert!(harness.state().1.dialog.is_none());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    wait_for(&mut harness, |f| {
+        f.busy == 0 && names(f) == ["a.txt", "b.txt"]
+    });
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_address_bar_suggests_completes_and_drops_down() {
+    use crate::address::split_typed;
+    assert_eq!(
+        split_typed("C:/Users/Fl"),
+        Some(("C:\\Users\\".into(), "fl".into()))
+    );
+    assert_eq!(split_typed("\\\\nas"), None);
+    assert_eq!(split_typed("cmd"), None);
+
+    let root = std::env::temp_dir().join(format!("tern-ui-address-{}", std::process::id()));
+    fs::create_dir_all(root.join("alpha/inner")).unwrap();
+    fs::create_dir_all(root.join("beta")).unwrap();
+    let mut harness = open_in(&root);
+
+    // The arrow after the current folder lists what is inside it.
+    let name = root.file_name().unwrap().to_string_lossy().into_owned();
+    harness.get_by_label(&format!("Folders in {name}")).click();
+    wait_for(&mut harness, |f| f.address.open());
+    harness.step();
+    assert_eq!(
+        harness.get_all_by_label("beta").count(),
+        2,
+        "in the list and the drop-down"
+    );
+    harness.key_press(Key::Escape);
+    harness.step();
+
+    // Type part of a name, take the suggestion with the arrow keys.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    harness.step();
+    harness.step();
+    harness.event(egui::Event::Text("al".into()));
+    wait_for(&mut harness, |f| f.address.suggestions.len() == 1);
+    harness.key_press(Key::ArrowDown);
+    harness.step();
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root.join("alpha"));
+    assert!(!harness.state().1.settings.typed.is_empty());
+
+    // Tab fills the suggestion in and keeps typing.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    harness.step();
+    harness.step();
+    harness.event(egui::Event::Text("in".into()));
+    wait_for(&mut harness, |f| !f.address.suggestions.is_empty());
+    harness.key_press(Key::Tab);
+    harness.step();
+    assert!(harness.state().1.path_text.ends_with("inner\\"));
+    assert!(harness.state().1.editing_path);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn clicking_the_address_places_the_cursor_or_selects_it_all() {
+    let root = std::env::temp_dir().join(format!("tern-ui-caret-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let mut harness = open_in(&root);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    harness.step();
+    harness.step();
+    let field = harness
+        .get_by_role_and_label(egui::Role::TextInput, "Address")
+        .rect();
+    let click = |harness: &mut Harness<'_, (bool, Files)>, x: f32| {
+        let at = egui::pos2(x, field.center().y);
+        std::thread::sleep(Duration::from_millis(400));
+        harness.drag_at(at);
+        harness.step();
+        harness.drop_at(at);
+        harness.step();
+        harness.step();
+        let id = egui::Id::unique("tern-address");
+        let state = egui::TextEdit::load_state(&harness.ctx, id).unwrap();
+        let range = state.cursor.char_range().unwrap();
+        (
+            range.secondary.index.min(range.primary.index),
+            range.primary.index.max(range.secondary.index),
+        )
+    };
+    let length = harness.state().1.path_text.chars().count();
+
+    let (from, to) = click(&mut harness, field.left() + 40.0);
+    assert_eq!(from, to, "a cursor, not a selection");
+    assert!(to.0 > 0 && to.0 < length, "{to:?}");
+
+    let (from, to) = click(&mut harness, field.right() - 4.0);
+    assert_eq!((from.0, to.0), (0, length));
     fs::remove_dir_all(&root).unwrap();
 }

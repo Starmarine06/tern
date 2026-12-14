@@ -291,7 +291,10 @@ impl Files {
             return;
         };
         // It sits above everything Tern draws, so it steps aside for menus.
-        if (self.popup.is_some() || egui::Popup::is_any_open(ctx))
+        if (self.popup.is_some()
+            || self.dialog.is_some()
+            || self.address.open()
+            || egui::Popup::is_any_open(ctx))
             && let Some(wanted) = &mut wanted
         {
             wanted.rect[2] = 0;

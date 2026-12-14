@@ -8,7 +8,7 @@ use tern_ui::{icon, palette};
 use tern_win::dnd::Zone;
 
 use crate::view::{glyph, highlight, icon_button, text};
-use crate::{BIN, Files, GALLERY, HOME, PC, SETTINGS};
+use crate::{BIN, Files, GALLERY, HOME, NETWORK, PC, SETTINGS};
 
 /// Width of the minimise, maximise and close buttons.
 const BUTTON: f32 = 46.0;
@@ -43,6 +43,11 @@ impl Tab {
     }
 }
 
+/// Whether a dragged tab has left the row far enough to become a window.
+pub fn torn(pointer: egui::Pos2, tab: Rect, window: Rect) -> bool {
+    pointer.y > tab.bottom() + 40.0 || !window.contains(pointer)
+}
+
 fn title(dir: &std::path::Path, query: &str) -> String {
     if !query.trim().is_empty() {
         return format!("Search: {query}");
@@ -53,6 +58,8 @@ fn title(dir: &std::path::Path, query: &str) -> String {
         Some(SETTINGS) => "Settings".into(),
         Some(PC) => "This PC".into(),
         Some(BIN) => "Recycle Bin".into(),
+        Some(NETWORK) => "Network".into(),
+        Some(d) if d.starts_with("shell|") => d.split('|').nth(1).unwrap_or("Device").into(),
         _ => dir.file_name().map_or_else(
             || dir.display().to_string().trim_end_matches('\\').to_owned(),
             |n| n.to_string_lossy().into_owned(),
@@ -252,7 +259,8 @@ impl Files {
                 } else {
                     highlight(ui, rect, &response, false, p);
                 }
-                let folder = !dir.to_string_lossy().starts_with("::");
+                let text_dir = dir.to_string_lossy();
+                let folder = !text_dir.starts_with("::") && !text_dir.starts_with("shell|");
                 let at = pos2(rect.left() + 16.0, rect.center().y);
                 let symbol = match dir.to_str() {
                     Some(HOME) => icon::HOME,
@@ -260,6 +268,7 @@ impl Files {
                     Some(SETTINGS) => icon::SETTINGS,
                     Some(PC) => icon::PC,
                     Some(BIN) => icon::BIN,
+                    Some(NETWORK) => icon::NETWORK,
                     _ => icon::FOLDER,
                 };
                 let real = folder.then(|| self.file_icon(ui, &dir, true, None, 16.0));
@@ -290,13 +299,26 @@ impl Files {
                 } else if response.clicked() {
                     switch = Some(n);
                 }
-                if response.drag_stopped()
-                    && count > 1
-                    && ui
-                        .input(|i| i.pointer.interact_pos())
-                        .is_some_and(|at| at.y > rect.bottom() + 80.0)
-                {
-                    tear = Some((n, dir.clone()));
+                // Pulled away from the row, a tab becomes its own window.
+                let pointer = ui.input(|i| i.pointer.latest_pos());
+                let away = pointer.is_some_and(|at| torn(at, rect, ui.ctx().content_rect()));
+                if response.drag_started() && count == 1 {
+                    // The only tab drags the whole window.
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if response.dragged() && count > 1 && away {
+                    let size = ui.ctx().content_rect().size() * ui.ctx().pixels_per_point();
+                    tern_win::ghost::follow(&name, size.x as i32, size.y as i32);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    ui.ctx().request_repaint();
+                } else if response.dragged() {
+                    tern_win::ghost::hide();
+                }
+                if response.drag_stopped() {
+                    tern_win::ghost::hide();
+                    if count > 1 && away {
+                        tear = Some((n, dir.clone()));
+                    }
                 }
                 if response.dragged()
                     && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
@@ -332,7 +354,9 @@ impl Files {
             }
         }
         if let Some((n, dir)) = tear {
-            self.new_window(&dir);
+            let (x, y) = tern_win::chrome::pointer();
+            let grab = tern_win::ghost::GRAB;
+            self.new_window_at(&dir, Some((x - grab.0, y - grab.1)));
             self.close_tab(n, &ctx);
         } else if let Some(n) = close {
             self.close_tab(n, &ctx);

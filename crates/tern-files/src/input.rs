@@ -45,6 +45,9 @@ impl Files {
     }
 
     pub fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.dialog.is_some() {
+            return;
+        }
         let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let (events, modifiers, mouse_back, mouse_forward) = ctx.input(|i| {
             (
@@ -67,6 +70,9 @@ impl Files {
         }
         if pressed(Modifiers::COMMAND, Key::L) || pressed(Modifiers::ALT, Key::D) {
             self.edit_path();
+        }
+        if pressed(Modifiers::NONE, Key::F4) {
+            self.show_history();
         }
         if pressed(Modifiers::NONE, Key::F5) {
             self.refresh(ctx);
@@ -177,8 +183,7 @@ impl Files {
         .enumerate()
         {
             if pressed(Modifiers::COMMAND | Modifiers::SHIFT, key) {
-                self.settings.view = n;
-                self.save_settings();
+                self.set_view(n);
             }
         }
         // In a grid, up and down move a row and left and right one item.

@@ -150,6 +150,13 @@ impl Files {
 
     pub fn copy(&mut self, cut: bool) {
         // From a zip, the files are taken out first and only ever copied.
+        if self.page() == Page::Device {
+            self.device_clip = self.selected_paths();
+            // Otherwise an older copy on the clipboard would be pasted instead.
+            let _ = clipboard::clear();
+            return;
+        }
+        self.device_clip.clear();
         let (paths, cut) = match self.page() {
             Page::Zip => (self.extract_selection(), false),
             Page::Bin => {
@@ -174,13 +181,21 @@ impl Files {
     }
 
     pub fn paste(&mut self, ctx: &egui::Context) {
+        if self.page() == Page::Zip {
+            if let Some((items, _)) = clipboard::files() {
+                self.add_to_zip(items, ctx);
+            }
+            return;
+        }
         if let Some(into) = self.folder() {
             self.paste_into(into, ctx);
         }
     }
 
     pub fn paste_into(&mut self, into: PathBuf, ctx: &egui::Context) {
-        let Some((items, cut)) = clipboard::files() else {
+        let from_device =
+            || (!self.device_clip.is_empty()).then(|| (self.device_clip.clone(), false));
+        let Some((items, cut)) = clipboard::files().or_else(from_device) else {
             return;
         };
         // Moving something onto itself would only produce an error.
@@ -206,6 +221,11 @@ impl Files {
             if items.is_empty() {
                 continue;
             }
+            // Dropping onto a zip on screen adds to it.
+            if into == self.dir && self.zip.is_some() {
+                self.add_to_zip(items, ctx);
+                continue;
+            }
             if drop.ask {
                 self.asking = Some(tern_win::dnd::Dropped {
                     items,
@@ -228,7 +248,7 @@ impl Files {
     pub fn begin_drag(&mut self) {
         self.dragged = match self.page() {
             Page::Zip => self.extract_selection(),
-            Page::Bin => Vec::new(),
+            Page::Bin | Page::Network | Page::Device => Vec::new(),
             _ => self.selected_paths(),
         };
         tern_win::dnd::start(self.owner, self.dragged.clone());
@@ -236,9 +256,12 @@ impl Files {
 
     pub fn delete(&mut self, permanent: bool, ctx: &egui::Context) {
         match self.page() {
-            Page::Zip => {
-                self.message = Some("Files inside a zip can't be deleted".into());
+            Page::Device | Page::Network => {
+                self.message = Some("That can't be deleted from here".into());
                 return;
+            }
+            Page::Zip => {
+                return self.delete_from_zip(ctx);
             }
             Page::Bin => return self.purge_selection(ctx),
             _ => {}
@@ -250,7 +273,10 @@ impl Files {
     }
 
     pub fn start_rename(&mut self) {
-        if self.folder().is_none() {
+        if self.selection.len() > 1 {
+            return self.bulk_rename();
+        }
+        if !matches!(self.page(), Page::Folder | Page::Zip) {
             return;
         }
         let Some(index) = self
@@ -283,6 +309,10 @@ impl Files {
             self.message = Some("A name can't contain \\ / : * ? \" < > |".into());
             return;
         }
+        if self.page() == Page::Zip {
+            let from = entry.name.clone();
+            return self.rename_in_zip(from, name, ctx);
+        }
         let item = self.dir.join(&entry.name);
         let extension = |n: &str| Path::new(n).extension().map(|e| e.to_ascii_lowercase());
         if !entry.is_dir
@@ -301,6 +331,9 @@ impl Files {
     }
 
     pub fn create(&mut self, folder: bool, ctx: &egui::Context) {
+        if folder && self.page() == Page::Zip {
+            return self.new_folder_in_zip(ctx);
+        }
         let Some(parent) = self.folder() else { return };
         let (stem, extension) = if folder {
             ("New folder", "")
@@ -406,8 +439,17 @@ impl Files {
     }
 
     pub fn new_window(&mut self, at: &Path) {
-        let started =
-            std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(at).spawn());
+        self.new_window_at(at, None);
+    }
+
+    pub fn new_window_at(&mut self, at: &Path, place: Option<(i32, i32)>) {
+        let started = std::env::current_exe().and_then(|exe| {
+            let mut command = std::process::Command::new(exe);
+            if let Some((x, y)) = place {
+                command.arg(format!("--at={x},{y}"));
+            }
+            command.arg(at).spawn()
+        });
         if let Err(err) = started {
             self.message = Some(format!("Could not open a new window: {err}"));
         }
@@ -484,6 +526,7 @@ impl Files {
                     }
                 }
                 Done::Task { result, made } => {
+                    self.rename_after &= result.is_ok();
                     self.busy -= 1;
                     self.drives_stale = true;
                     match result {

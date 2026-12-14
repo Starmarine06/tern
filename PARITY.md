@@ -31,6 +31,15 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - Choose and resize columns; OneDrive online-only and kept marks
 - Right-button drag menu, hold over a folder to open it, drag a tab out
 - Window buttons on the tab row; dates in the Windows region format
+- Win+E opens Tern (a small listener, on with the Default file manager switch)
+- Each folder remembers its view and sort
+- Add, delete, rename and new folder inside zip files
+- Network page; phones and cameras under This PC (not tried with a real device)
+- A zip inside a zip opens in Tern (read only)
+- Rename many files at once, with a preview and one undo (F2 on a selection)
+- "Who's using this?": the programs holding a file, with close and force quit
+- Address bar: suggestions, Tab completion, history (F4), folder drop-downs,
+  copy button and right-click menu, middle-click a folder for a new tab
 - Warns when a rename changes the extension; remembers window size and sort
 - Tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, middle-click, drag to reorder, drop files on a tab
 - Windows' own file, folder and drive icons, with picture thumbnails in the list
@@ -40,17 +49,11 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - The sidebar pins folders, but pins can't be reordered.
 
 ## Needed before it can replace Explorer
-Blocks daily use
-- Win+E (registry set, Explorer still answered it; recheck after signing out)
-- "Show in folder" from browsers and other apps (they call Explorer directly)
-- Phones and cameras
+- "Show in folder" from browsers and other apps opens the folder in Tern but
+  may not select the file: they talk to Explorer's own window interface
 - Open and Save dialogs stay Explorer's (Windows offers no way to replace them)
-- An installer, an updater and a signed build
-
-Noticed within a week
-- Network neighbourhood browsing
-- Changing files inside a zip
-- Per-folder view memory
+- Dragging files out of a phone (copy and paste works)
+- An installer, an updater and a signed build (needs a certificate and hosting)
 
 ## Beyond the file window
 - Taskbar, Start, tray, notifications area, desktop icons, Win key shortcuts

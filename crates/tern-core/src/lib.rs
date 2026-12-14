@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod fastcopy;
 pub mod recycle;
+pub mod rename;
 pub mod search;
 mod select;
 

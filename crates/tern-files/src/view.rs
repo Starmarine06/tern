@@ -13,7 +13,7 @@ use tern_ui::{Palette, icon, palette};
 
 use tern_win::dnd::Zone;
 
-use crate::{BIN, Files, GALLERY, HOME, PC, Page, SETTINGS, context};
+use crate::{BIN, Files, GALLERY, HOME, NETWORK, PC, Page, SETTINGS, context};
 
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
@@ -162,8 +162,8 @@ impl Files {
         let ctx = ui.ctx().clone();
         let p = palette(&ctx);
         let some = !self.selection.is_empty();
-        let here = self.folder().is_some();
-        let one = self.selection.len() == 1 && here;
+        let here = self.folder().is_some() || self.page() == Page::Zip;
+        let renamable = some && here;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if icon_button(ui, icon::NEW_FOLDER, "New folder", here).clicked() {
@@ -179,7 +179,7 @@ impl Files {
             if icon_button(ui, icon::PASTE, "Paste", here).clicked() {
                 self.paste(&ctx);
             }
-            if icon_button(ui, icon::RENAME, "Rename", one).clicked() {
+            if icon_button(ui, icon::RENAME, "Rename", renamable).clicked() {
                 self.start_rename();
             }
             if icon_button(ui, icon::DELETE, "Delete", some).clicked() {
@@ -225,105 +225,6 @@ impl Files {
         });
     }
 
-    fn address_bar(&mut self, ui: &mut Ui, width: f32) {
-        let ctx = ui.ctx().clone();
-        let p = palette(&ctx);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(8), p.field);
-        let inner = rect.shrink2(vec2(8.0, 2.0));
-        let mut bar = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        bar.set_clip_rect(inner);
-
-        if self.editing_path {
-            let edit = egui::TextEdit::singleline(&mut self.path_text)
-                .frame(egui::Frame::NONE)
-                .desired_width(inner.width());
-            let edit = bar.add(edit);
-            if std::mem::take(&mut self.focus_path) {
-                edit.request_focus();
-            } else if edit.lost_focus() {
-                self.editing_path = false;
-                if bar.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.go_to_typed(&ctx);
-                }
-            }
-            return;
-        }
-
-        let title = match self.page() {
-            Page::Folder => None,
-            Page::Home => Some("Home"),
-            Page::Gallery => Some("Gallery"),
-            Page::Settings => Some("Settings"),
-            Page::Search => Some("Search results"),
-            Page::Server | Page::Zip => None,
-            Page::Pc => Some("This PC"),
-            Page::Bin => Some("Recycle Bin"),
-        };
-        if let Some(title) = title {
-            bar.label(title);
-            if response.clicked() {
-                self.edit_path();
-            }
-            return;
-        }
-
-        let mut parts: Vec<PathBuf> = self.dir.ancestors().map(PathBuf::from).collect();
-        parts.reverse();
-        parts.retain(|p| !p.as_os_str().is_empty() && p.as_os_str() != "\\\\");
-        // Keep the drive and the last few folders, which is what people aim for.
-        let room = ((inner.width() / 130.0) as usize).clamp(1, 5);
-        let hidden = parts.len().saturating_sub(room + 1);
-        let mut target = None;
-        bar.spacing_mut().item_spacing.x = 0.0;
-        bar.spacing_mut().button_padding = vec2(6.0, 3.0);
-        bar.spacing_mut().interact_size.y = 24.0;
-        bar.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 && i <= hidden {
-                if i == 1 {
-                    bar.label(
-                        egui::RichText::new(icon::CHEVRON_RIGHT)
-                            .size(9.0)
-                            .color(p.muted),
-                    );
-                    bar.label(egui::RichText::new(" … ").color(p.muted));
-                }
-                continue;
-            }
-            if i > 0 {
-                bar.label(
-                    egui::RichText::new(icon::CHEVRON_RIGHT)
-                        .size(9.0)
-                        .color(p.muted),
-                );
-            }
-            let name = part.file_name().map_or_else(
-                || part.display().to_string().trim_end_matches('\\').to_owned(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            let crumb = bar.button(name);
-            let r = crumb.rect;
-            self.zones.push(Zone {
-                rect: [r.left(), r.top(), r.right(), r.bottom()],
-                folder: part.clone(),
-            });
-            if crumb.clicked() {
-                target = Some(part.clone());
-            }
-        }
-        if let Some(dir) = target {
-            self.go(dir, &ctx);
-        } else if response.clicked() {
-            self.edit_path();
-        }
-    }
-
     fn search_box(&mut self, ui: &mut Ui, width: f32) {
         let p = palette(ui.ctx());
         let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
@@ -336,7 +237,7 @@ impl Files {
             13.0,
             p.muted,
         );
-        let area = Rect::from_min_max(rect.min + vec2(30.0, 5.0), rect.max - vec2(8.0, 5.0));
+        let area = Rect::from_min_max(rect.min + vec2(30.0, 2.0), rect.max - vec2(8.0, 2.0));
         let hint = if self.folder().is_some() {
             "Search here and below"
         } else {
@@ -344,9 +245,20 @@ impl Files {
         };
         let edit = egui::TextEdit::singleline(&mut self.query)
             .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .align(egui::Align2::LEFT_CENTER)
+            .min_size(area.size())
             .hint_text(hint)
             .desired_width(area.width());
         let edit = ui.put(area, edit);
+        if edit.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                (1.5, p.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
         let wanted = ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
                 || i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)
@@ -448,6 +360,7 @@ impl Files {
                     self.side_item(ui, icon::PIN, &name, pin.clone());
                 }
                 self.side_item(ui, icon::BIN, "Recycle Bin", BIN.into());
+                self.side_item(ui, icon::NETWORK, "Network", NETWORK.into());
                 ui.add_space(10.0);
                 for (name, free, total, path, remote) in drives {
                     let size = vec2(ui.available_width(), 42.0);

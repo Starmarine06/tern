@@ -17,6 +17,10 @@ use crate::wide;
 
 /// The verb Tern adds to folders and drives.
 const VERB: &str = "tern";
+/// Starts the Win+E listener at sign-in.
+const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const LISTENER: &str = "TernHotkey";
+
 /// What Explorer runs for Win+E.
 const WIN_E: &str = "CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 
@@ -163,7 +167,8 @@ impl Takeover {
              [-{base}\\Directory\\shell\\{VERB}]\r\n\r\n\
              [{base}\\Drive\\shell]\r\n@=-\r\n\r\n\
              [-{base}\\Drive\\shell\\{VERB}]\r\n\r\n\
-             [-{base}\\{WIN_E}]\r\n"
+             [-{base}\\{WIN_E}]\r\n\r\n\
+             [HKEY_CURRENT_USER\\{RUN}]\r\n\"{LISTENER}\"=-\r\n"
         )
     }
 }
@@ -210,7 +215,26 @@ pub fn enable() -> std::io::Result<PathBuf> {
     }
     std::fs::write(&restore, takeover.restore_file())?;
     takeover.turn_on(&exe)?;
+    // Explorer keeps Win+E for itself whatever the registry says, so a small
+    // listener takes it. It starts now and at each sign-in.
+    set(RUN, LISTENER, &format!("\"{}\" --hotkey", exe.display()))?;
+    std::process::Command::new(&exe).arg("--hotkey").spawn()?;
     Ok(restore)
+}
+
+/// Gives folders and Win+E back to Explorer.
+pub fn disable() -> std::io::Result<()> {
+    crate::hotkey::stop();
+    let (run, name) = (w(RUN), w(LISTENER));
+    // SAFETY: null terminated strings under the current user's hive.
+    check(unsafe {
+        RegDeleteKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(run.as_ptr()),
+            PCWSTR(name.as_ptr()),
+        )
+    })?;
+    Takeover::default().turn_off()
 }
 
 #[cfg(test)]

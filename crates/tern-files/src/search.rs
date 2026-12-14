@@ -348,7 +348,7 @@ impl Job {
 impl Files {
     /// The folder a search looks in; `None` for the whole PC.
     fn scope(&self) -> Option<PathBuf> {
-        let folder = matches!(self.dir.to_str(), Some(d) if !d.starts_with("::"));
+        let folder = matches!(self.dir.to_str(), Some(d) if !d.starts_with("::") && !d.starts_with("shell|"));
         // A zip isn't on disk as a folder, so searching there means everywhere.
         (folder && self.zip.is_none() && !self.searcher.everywhere).then(|| self.dir.clone())
     }

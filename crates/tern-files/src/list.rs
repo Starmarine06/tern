@@ -143,7 +143,10 @@ impl Files {
             ui.scope_id().with("background"),
             Sense::click_and_drag(),
         );
-        if let Some(folder) = self.folder() {
+        let target = self
+            .folder()
+            .or_else(|| self.zip.as_ref().map(|_| self.dir.clone()));
+        if let Some(folder) = target {
             self.zones.push(Zone {
                 rect: [area.left(), area.top(), area.right(), area.bottom()],
                 folder,

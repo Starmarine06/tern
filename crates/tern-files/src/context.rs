@@ -40,6 +40,8 @@ impl Popup {
 
 #[derive(Clone)]
 enum Do {
+    ViewEverywhere,
+    WhosUsing,
     View(usize),
     Column(usize),
     DropCopy,
@@ -179,6 +181,8 @@ impl Files {
                 for (n, name) in crate::grid::VIEWS.iter().enumerate() {
                     line(ui, tick(self.settings.view == n), name, Do::View(n));
                 }
+                divider(ui);
+                line(ui, " ", "Use for all folders", Do::ViewEverywhere);
             }
             Kind::Columns => {
                 for (n, name) in ["Modified", "Type", "Size"].iter().enumerate() {
@@ -205,7 +209,12 @@ impl Files {
                 if kind == Kind::Items {
                     line(ui, icon::OPEN, "Open", Do::Open);
                     line(ui, icon::COPY, "Copy", Do::Copy);
+                    line(ui, icon::RENAME, "Rename", Do::Rename);
+                    line(ui, icon::DELETE, "Delete from zip", Do::Delete);
                     divider(ui);
+                } else {
+                    line(ui, icon::PASTE, "Paste into zip", Do::Paste);
+                    line(ui, icon::NEW_FOLDER, "New folder", Do::NewFolder);
                 }
                 line(ui, icon::ARCHIVE, "Extract all", Do::ExtractAll);
                 line(ui, icon::SELECT_ALL, "Select all", Do::SelectAll);
@@ -227,7 +236,7 @@ impl Files {
             &[
                 (icon::CUT, "Cut", true),
                 (icon::COPY, "Copy", true),
-                (icon::RENAME, "Rename", one && here),
+                (icon::RENAME, "Rename", here),
                 (icon::DELETE, "Delete", true),
             ],
         ) {
@@ -289,6 +298,7 @@ impl Files {
             line(ui, icon::OPEN, "Extract all", "", here, extract);
         }
         divider(ui);
+        line(ui, icon::LOCK, "Who's using this?", "", true, Do::WhosUsing);
         let properties = Do::Properties(first);
         line(ui, icon::INFO, "Properties", "Alt+Enter", one, properties);
         line(
@@ -368,10 +378,9 @@ impl Files {
 
     fn carry_out(&mut self, action: Do, ctx: &egui::Context) {
         match action {
-            Do::View(view) => {
-                self.settings.view = view;
-                self.save_settings();
-            }
+            Do::View(view) => self.set_view(view),
+            Do::ViewEverywhere => self.view_everywhere(),
+            Do::WhosUsing => self.whos_using(ctx),
             Do::Column(n) => {
                 self.settings.columns[n] = !self.settings.columns[n];
                 self.save_settings();

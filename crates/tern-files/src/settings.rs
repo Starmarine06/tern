@@ -4,6 +4,18 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::ThemePreference;
 
+/// How one folder was last shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Remembered {
+    pub folder: PathBuf,
+    pub view: usize,
+    pub sort: usize,
+    pub ascending: bool,
+}
+
+/// Only the most recently changed folders are kept.
+const REMEMBERED: usize = 500;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub theme: ThemePreference,
@@ -33,6 +45,11 @@ pub struct Settings {
     pub columns: [bool; 3],
     /// Widths of the Modified and Type columns.
     pub widths: (u32, u32),
+    /// The view of folders that haven't had one chosen.
+    pub default_view: usize,
+    pub folders: Vec<Remembered>,
+    /// Addresses typed before, oldest first.
+    pub typed: Vec<String>,
 }
 
 impl Default for Settings {
@@ -57,6 +74,9 @@ impl Default for Settings {
             view: 0,
             columns: [true; 3],
             widths: (150, 110),
+            default_view: 0,
+            folders: Vec::new(),
+            typed: Vec::new(),
         }
     }
 }
@@ -83,6 +103,24 @@ impl Settings {
                 "fast_copy" => settings.fast_copy = on,
                 "start_home" => settings.start_home = on,
                 "pin" => settings.pins.push(value.into()),
+                "typed" => settings.typed.push(value.to_owned()),
+                "default_view" => settings.default_view = value.parse().unwrap_or(0).min(6),
+                "folder" => {
+                    let mut parts = value.splitn(4, '|');
+                    let mut number = || parts.next()?.parse::<usize>().ok();
+                    let (Some(view), Some(sort), Some(ascending)) = (number(), number(), number())
+                    else {
+                        continue;
+                    };
+                    if let Some(folder) = parts.next() {
+                        settings.folders.push(Remembered {
+                            folder: folder.into(),
+                            view: view.min(6),
+                            sort: sort.min(2),
+                            ascending: ascending != 0,
+                        });
+                    }
+                }
                 "black" => settings.black = on,
                 "stripes" => settings.stripes = on,
                 "view" => settings.view = value.parse().unwrap_or(0).min(6),
@@ -141,10 +179,35 @@ impl Settings {
              w_modified={}\nw_type={}\n",
             self.view, self.widths.0, self.widths.1
         ));
+        text.push_str(&format!("default_view={}\n", self.default_view));
+        for r in &self.folders {
+            text.push_str(&format!(
+                "folder={}|{}|{}|{}\n",
+                r.view,
+                r.sort,
+                u8::from(r.ascending),
+                r.folder.display()
+            ));
+        }
+        for typed in &self.typed {
+            text.push_str(&format!("typed={typed}\n"));
+        }
         for pin in &self.pins {
             text.push_str(&format!("pin={}\n", pin.display()));
         }
         text
+    }
+
+    pub fn remembered(&self, folder: &Path) -> Option<&Remembered> {
+        self.folders.iter().find(|r| r.folder == folder)
+    }
+
+    pub fn remember(&mut self, entry: Remembered) {
+        self.folders.retain(|r| r.folder != entry.folder);
+        self.folders.push(entry);
+        if self.folders.len() > REMEMBERED {
+            self.folders.remove(0);
+        }
     }
 
     /// A missing file means a first run.
@@ -186,6 +249,14 @@ mod tests {
             view: 4,
             columns: [true, false, true],
             widths: (200, 90),
+            default_view: 2,
+            typed: vec!["cmd /c a=b".into()],
+            folders: vec![Remembered {
+                folder: "C:\\a|b".into(),
+                view: 3,
+                sort: 1,
+                ascending: false,
+            }],
         };
         let text = settings.to_text() + "from_the_future=1\n";
         assert_eq!(Settings::parse(&text), settings);

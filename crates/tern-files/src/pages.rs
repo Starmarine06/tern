@@ -139,6 +139,20 @@ impl Files {
                 self.card(ui, icon::DRIVE, &name, Some(detail), path);
             }
         });
+        if self.page() == Page::Pc && !self.entries.is_empty() {
+            heading(ui, "Phones and cameras");
+            let devices: Vec<_> = self
+                .entries
+                .iter()
+                .map(|e| (self.label(e).to_owned(), e.name.clone()))
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                for (name, parsing) in devices {
+                    let dir = crate::special::device_dir(&name, &parsing);
+                    self.card(ui, icon::PHONE, &name, None, dir);
+                }
+            });
+        }
         // This PC is the same page without the recent files.
         if self.page() == Page::Home {
             heading(ui, "Recent files");
@@ -253,7 +267,7 @@ impl Files {
                         let done = if on {
                             tern_win::defaults::enable().map(drop)
                         } else {
-                            takeover.turn_off()
+                            tern_win::defaults::disable()
                         };
                         if let Err(err) = done {
                             failed = Some(format!("Could not change the default: {err}"));

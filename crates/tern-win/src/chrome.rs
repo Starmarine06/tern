@@ -4,13 +4,15 @@
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed,
-    NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SW_MAXIMIZE, SW_RESTORE,
-    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    GetClientRect, GetCursorPos, GetWindowRect, HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SW_MAXIMIZE,
+    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
 };
 
@@ -143,6 +145,93 @@ unsafe extern "system" fn subclass(
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
+/// Makes the drawing surface notice the new frame. Removing the title bar alone
+/// changes the client area without the toolkit hearing a size change, which left
+/// everything drawn shifted up. Call once the window is on screen.
+pub fn refresh(window: isize) {
+    let window = HWND(window as *mut _);
+    // SAFETY: resizes our own window by a pixel and straight back.
+    unsafe {
+        let mut at = RECT::default();
+        if IsZoomed(window).as_bool() || GetWindowRect(window, &mut at).is_err() {
+            return;
+        }
+        for extra in [1, 0] {
+            let _ = SetWindowPos(
+                window,
+                None,
+                0,
+                0,
+                at.right - at.left,
+                at.bottom - at.top + extra,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
+/// Keeps the whole window inside the screen it is on, moving it first and only
+/// shrinking it if it is bigger than the screen.
+pub fn fit(window: isize) {
+    let window = HWND(window as *mut _);
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: queries and moves our own window.
+    unsafe {
+        let mut at = RECT::default();
+        let screen = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if IsZoomed(window).as_bool()
+            || GetWindowRect(window, &mut at).is_err()
+            || !GetMonitorInfoW(screen, &mut info).as_bool()
+        {
+            return;
+        }
+        let (x, y, width, height) = fitted(at, info.rcWork);
+        if (x, y, width, height) != (at.left, at.top, at.right - at.left, at.bottom - at.top) {
+            let _ = SetWindowPos(window, None, x, y, width, height, SWP_NOZORDER);
+        }
+    }
+}
+
+/// Position and size that put `window` inside `screen`. The sides and bottom of a
+/// window have an invisible border, which may hang over.
+fn fitted(window: RECT, screen: RECT) -> (i32, i32, i32, i32) {
+    const HANG: i32 = 8;
+    let width = (window.right - window.left).min(screen.right - screen.left + 2 * HANG);
+    let height = (window.bottom - window.top).min(screen.bottom - screen.top + HANG);
+    let x = window
+        .left
+        .clamp(screen.left - HANG, screen.right + HANG - width);
+    let y = window.top.clamp(screen.top, screen.bottom + HANG - height);
+    (x, y, width, height)
+}
+
+/// Puts the window's top left corner at a screen position.
+pub fn move_to(window: isize, x: i32, y: i32) {
+    // SAFETY: moves our own window.
+    let _ = unsafe {
+        SetWindowPos(
+            HWND(window as *mut _),
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER,
+        )
+    };
+}
+
+/// The mouse pointer on the screen.
+pub fn pointer() -> (i32, i32) {
+    let mut at = POINT::default();
+    // SAFETY: fills in the structure passed.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    (at.x, at.y)
+}
+
 /// Call once, on the window's own thread.
 pub fn install(
     window: isize,
@@ -173,6 +262,29 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_hanging_off_the_screen_is_brought_back() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let screen = rect(0, 0, 1920, 1020);
+        assert_eq!(
+            fitted(rect(100, 160, 1600, 1182), screen),
+            (100, 6, 1500, 1022)
+        );
+        assert_eq!(
+            fitted(rect(100, 100, 900, 700), screen),
+            (100, 100, 800, 600)
+        );
+        assert_eq!(
+            fitted(rect(-500, -50, 2500, 2000), screen),
+            (-8, 0, 1936, 1028)
+        );
+    }
 
     #[test]
     fn rectangles_include_their_top_left_edge_only() {

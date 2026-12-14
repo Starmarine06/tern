@@ -329,6 +329,7 @@ fn drops_move_or_copy_select_and_undo() {
             items: vec![from.join(name)],
             into: to.clone(),
             copy,
+            ask: false,
         };
         harness
             .state_mut()
@@ -515,5 +516,183 @@ fn tabs_keep_their_own_folder_history_and_selection() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
     settle(&mut harness);
     assert_eq!(harness.state().1.tabs.len(), 1);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_zip_opens_like_a_folder_and_stays_read_only() {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("tern-ui-zip-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("pack.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for name in ["readme.txt", "inner/deep.txt"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"zipped").unwrap();
+    }
+    zip.finish().unwrap();
+    let mut harness = open_in(&root);
+
+    harness.get_by_label("pack.zip").click();
+    harness.step();
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    assert_eq!(harness.state().1.page(), Page::Zip);
+    assert_eq!(names(&harness.state().1), ["inner", "readme.txt"]);
+    assert!(
+        harness.state().1.folder().is_none(),
+        "nothing can be pasted in"
+    );
+
+    harness.get_by_label("readme.txt").click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    harness.step();
+    assert_eq!(harness.state().1.busy, 0);
+    let taken = harness.state_mut().1.extract_selection();
+    assert_eq!(fs::read_to_string(&taken[0]).unwrap(), "zipped");
+
+    harness.state_mut().1.extract_all(&Context::default());
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root.join("pack"));
+    assert!(root.join("pack/inner/deep.txt").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Uses the real Recycle Bin, restoring what it puts there.
+#[test]
+fn a_recycled_file_is_listed_and_restored() {
+    let root = std::env::temp_dir().join(format!("tern-ui-bin-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let name = format!("tern-restore-me-{}.txt", std::process::id());
+    fs::write(root.join(&name), "back again").unwrap();
+    let mut harness = open_in(&root);
+    harness.get_by_label(&name).click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    wait_for(&mut harness, |f| f.busy == 0 && f.shown.is_empty());
+
+    harness.get_by_label("Recycle Bin").click();
+    settle(&mut harness);
+    assert_eq!(harness.state().1.page(), Page::Bin);
+    let files = &mut harness.state_mut().1;
+    let index = files
+        .entries
+        .iter()
+        .position(|e| files.labels[&e.name].name == name)
+        .expect("the file is in the bin");
+    files.selection.only(index);
+    files.restore_selection(&Context::default());
+    wait_for(&mut harness, |f| f.busy == 0);
+    assert_eq!(fs::read_to_string(root.join(&name)).unwrap(), "back again");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn icon_views_select_and_rename_and_search_reads_contents() {
+    let root = std::env::temp_dir().join(format!("tern-ui-grid-{}", std::process::id()));
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("a.txt"), "nothing").unwrap();
+    fs::write(root.join("sub/b.txt"), "the secret word").unwrap();
+    let mut harness = open_in(&root);
+    harness.state_mut().1.searcher.roots = vec![root.clone()];
+
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Num5);
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().1.settings.view, 4);
+    harness.get_by_label("a.txt").click();
+    harness.step();
+    harness.key_press(Key::F2);
+    harness.step();
+    harness.step();
+    harness.event(egui::Event::Text("renamed".into()));
+    harness.step();
+    harness.key_press(Key::Enter);
+    wait_for(&mut harness, |f| {
+        f.busy == 0 && names(f).contains(&"renamed.txt")
+    });
+
+    let ctx = harness.ctx.clone();
+    harness.state_mut().1.query = "content:secret word".into();
+    harness.state_mut().1.query_changed(&ctx);
+    wait_for(&mut harness, |f| {
+        !f.searcher.running && f.entries.len() == 1
+    });
+    assert!(harness.state().1.entries[0].name.ends_with("b.txt"));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn refresh_spins_and_drive_space_is_reread() {
+    let root = std::env::temp_dir().join(format!("tern-ui-spin-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let mut harness = open_in(&root);
+    wait_for(&mut harness, |f| {
+        f.drives_loading.is_some() && !f.drives.is_empty()
+    });
+    let first = harness.state().1.drives_read;
+
+    std::thread::sleep(Duration::from_millis(1100));
+    harness.get_by_label("Refresh").click();
+    harness.step();
+    assert!(harness.state().1.spun.is_some(), "the icon is turning");
+    wait_for(&mut harness, |f| f.drives_read > first);
+    std::thread::sleep(Duration::from_millis(700));
+    wait_for(&mut harness, |f| f.spun.is_none());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_address_bar_goes_to_folders_and_runs_commands() {
+    let root = std::env::temp_dir().join(format!("tern-ui-run-{}", std::process::id()));
+    fs::create_dir_all(root.join("inside")).unwrap();
+    let mut harness = open_in(&root);
+    let typed = |harness: &mut Harness<'_, (bool, Files)>, line: &str| {
+        let ctx = harness.ctx.clone();
+        let files = &mut harness.state_mut().1;
+        files.path_text = line.into();
+        files.go_to_typed(&ctx);
+    };
+
+    // The command runs in the folder on screen.
+    typed(&mut harness, "cmd /c echo hi> ran.txt");
+    wait_for(&mut harness, |f| names(f).contains(&"ran.txt"));
+    assert_eq!(harness.state().1.dir, root);
+
+    typed(&mut harness, "inside");
+    settle(&mut harness);
+    assert_eq!(harness.state().1.dir, root.join("inside"));
+
+    typed(&mut harness, "this pc");
+    settle(&mut harness);
+    assert_eq!(harness.state().1.page(), Page::Pc);
+
+    typed(&mut harness, "no-such-program-404");
+    assert!(harness.state().1.message.is_some());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_window_buttons_sit_on_the_tab_row() {
+    let root = std::env::temp_dir().join(format!("tern-ui-chrome-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let mut harness = open_in(&root);
+    harness.step();
+    let title = format!("Tab {}", root.file_name().unwrap().to_string_lossy());
+    let tab = harness.get_by_label(&title).rect();
+    let close = harness.get_by_label("Close window").rect();
+    assert!((tab.center().y - close.center().y).abs() < 8.0);
+    assert!(
+        (close.right() - 1000.0).abs() < 1.0,
+        "flush with the right edge: {close:?}"
+    );
+    let areas = harness.state().1.chrome.lock().unwrap();
+    assert!(
+        areas.caption[0][2] - areas.caption[0][0] >= 80.0,
+        "room to drag"
+    );
+    drop(areas);
     fs::remove_dir_all(&root).unwrap();
 }

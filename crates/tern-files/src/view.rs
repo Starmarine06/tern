@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2,
@@ -12,7 +13,7 @@ use tern_ui::{Palette, icon, palette};
 
 use tern_win::dnd::Zone;
 
-use crate::{Files, GALLERY, HOME, Page, SETTINGS};
+use crate::{BIN, Files, GALLERY, HOME, PC, Page, SETTINGS, context};
 
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
@@ -103,7 +104,8 @@ impl Files {
             {
                 self.up(&ctx);
             }
-            if icon_button(ui, icon::REFRESH, "Refresh", true).clicked() {
+            if self.refresh_button(ui).clicked() {
+                self.spun = Some(Instant::now());
                 self.refresh(&ctx);
             }
             ui.add_space(8.0);
@@ -124,6 +126,36 @@ impl Files {
                 self.refresh_view();
             }
         });
+    }
+
+    fn refresh_button(&mut self, ui: &mut Ui) -> Response {
+        const TURN: f32 = 0.6;
+        let p = palette(ui.ctx());
+        let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+        highlight(ui, rect, &response, false, p);
+        let elapsed = self.spun.map(|s| s.elapsed().as_secs_f32());
+        // A slow folder keeps it turning; a fast one still gets a full turn.
+        let turning = elapsed.is_some_and(|t| t < TURN || self.loading.is_some());
+        let angle = if turning {
+            ui.ctx().request_repaint();
+            let part = elapsed.unwrap_or_default() / TURN;
+            // Eases in and out over one turn.
+            let eased = part.fract() * part.fract() * (3.0 - 2.0 * part.fract());
+            eased * std::f32::consts::TAU
+        } else {
+            self.spun = None;
+            0.0
+        };
+        let color = if turning { p.accent } else { p.text };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(icon::REFRESH.to_owned(), font(14.0), color);
+        let corner = rect.center() - galley.size() / 2.0;
+        let shape = egui::epaint::TextShape::new(corner, galley, color)
+            .with_angle_and_anchor(angle, Align2::CENTER_CENTER);
+        ui.painter().add(shape);
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Refresh"));
+        response.on_hover_text("Refresh (F5)")
     }
 
     pub fn command_bar(&mut self, ui: &mut Ui) {
@@ -161,6 +193,10 @@ impl Files {
                 self.redo(&ctx);
             }
             ui.add_space(10.0);
+            let view = icon_button(ui, icon::VIEW, "Change view", true);
+            if view.clicked() {
+                self.popup = Some(context::Popup::below(view.rect, context::Kind::Views));
+            }
             if icon_button(ui, icon::PANE, "Preview pane", true).clicked() {
                 self.settings.preview = !self.settings.preview;
                 self.save_settings();
@@ -225,7 +261,9 @@ impl Files {
             Page::Gallery => Some("Gallery"),
             Page::Settings => Some("Settings"),
             Page::Search => Some("Search results"),
-            Page::Server => None,
+            Page::Server | Page::Zip => None,
+            Page::Pc => Some("This PC"),
+            Page::Bin => Some("Recycle Bin"),
         };
         if let Some(title) = title {
             bar.label(title);
@@ -399,6 +437,7 @@ impl Files {
             .auto_shrink(false)
             .show(ui, |ui| {
                 self.side_item(ui, icon::HOME, "Home", HOME.into());
+                self.side_item(ui, icon::PC, "This PC", PC.into());
                 self.side_item(ui, icon::GALLERY, "Gallery", GALLERY.into());
                 ui.add_space(10.0);
                 for (symbol, name, path) in folders {
@@ -408,6 +447,7 @@ impl Files {
                     let name = pin.file_name().unwrap_or(pin.as_os_str()).to_string_lossy();
                     self.side_item(ui, icon::PIN, &name, pin.clone());
                 }
+                self.side_item(ui, icon::BIN, "Recycle Bin", BIN.into());
                 ui.add_space(10.0);
                 for (name, free, total, path, remote) in drives {
                     let size = vec2(ui.available_width(), 42.0);

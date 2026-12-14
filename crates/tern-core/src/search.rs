@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use crate::{Kind, kind_of};
 
@@ -31,18 +32,65 @@ pub struct Query {
     words: Vec<String>,
     extension: Option<String>,
     kind: Option<Kind>,
+    min_size: Option<u64>,
+    max_size: Option<u64>,
+    /// Changed within this long.
+    within: Option<Duration>,
+    /// Lowercased text the file must contain.
+    contents: Option<String>,
+}
+
+/// Larger files are not read when searching contents.
+const READABLE: u64 = 4 << 20;
+
+fn bytes(text: &str) -> Option<u64> {
+    let split = text
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let scale: u64 = match unit {
+        "" | "b" => 1,
+        "k" | "kb" => 1 << 10,
+        "m" | "mb" => 1 << 20,
+        "g" | "gb" => 1 << 30,
+        _ => return None,
+    };
+    let number: f64 = number.parse().ok()?;
+    Some((number * scale as f64) as u64)
 }
 
 impl Query {
     /// `None` if nothing searchable was typed.
     pub fn parse(text: &str) -> Option<Self> {
         let mut query = Self::default();
-        for word in text.to_lowercase().split_whitespace() {
+        let mut text = text.to_lowercase();
+        // Everything after `content:` is one phrase, spaces included.
+        if let Some(at) = text.find("content:") {
+            let phrase = text[at + 8..].trim().trim_matches('"').to_owned();
+            query.contents = (!phrase.is_empty()).then_some(phrase);
+            text.truncate(at);
+        }
+        for word in text.split_whitespace() {
             if let Some(ext) = word
                 .strip_prefix("ext:")
                 .or_else(|| word.strip_prefix("*."))
             {
                 query.extension = (!ext.is_empty()).then(|| ext.trim_start_matches('.').into());
+            } else if let Some(size) = word.strip_prefix("size:") {
+                if let Some(least) = size.strip_prefix('>') {
+                    query.min_size = bytes(least);
+                } else if let Some(most) = size.strip_prefix('<') {
+                    query.max_size = bytes(most);
+                }
+            } else if let Some(age) = word.strip_prefix("date:") {
+                let days = match age {
+                    "today" => Some(1),
+                    "week" => Some(7),
+                    "month" => Some(31),
+                    "year" => Some(366),
+                    _ => None,
+                };
+                query.within = days.map(|d| Duration::from_secs(d * 86_400));
             } else if let Some(kind) = word.strip_prefix("kind:") {
                 query.kind = match kind {
                     "folder" => Some(Kind::Folder),
@@ -60,6 +108,46 @@ impl Query {
             }
         }
         (query != Self::default()).then_some(query)
+    }
+
+    /// Size, date and contents aren't in the index, so these read the disk.
+    pub fn needs_disk(&self) -> bool {
+        self.min_size.is_some()
+            || self.max_size.is_some()
+            || self.within.is_some()
+            || self.contents.is_some()
+    }
+
+    /// The checks that need the file itself, made after the name has matched.
+    fn matches_file(&self, path: &Path, meta: &fs::Metadata) -> bool {
+        let sized = self.min_size.is_some() || self.max_size.is_some();
+        if (sized || self.contents.is_some()) && meta.is_dir() {
+            return false;
+        }
+        if self.min_size.is_some_and(|m| meta.len() < m)
+            || self.max_size.is_some_and(|m| meta.len() > m)
+        {
+            return false;
+        }
+        if let Some(within) = self.within {
+            let age = meta.modified().ok().and_then(|m| m.elapsed().ok());
+            if age.is_none_or(|a| a > within) {
+                return false;
+            }
+        }
+        let Some(phrase) = &self.contents else {
+            return true;
+        };
+        // Reading an online-only file would download it.
+        if meta.len() > READABLE || crate::cloud(meta) == crate::Cloud::Online {
+            return false;
+        }
+        fs::read(path).is_ok_and(|data| {
+            !data.contains(&0)
+                && String::from_utf8_lossy(&data)
+                    .to_lowercase()
+                    .contains(phrase)
+        })
     }
 
     /// How well a lowercased name matches; lower is better. `None` if it doesn't.
@@ -213,8 +301,12 @@ pub fn walk_find(
                 }
                 if let Some(score) = query.score(&child.name.to_lowercase(), child.is_dir) {
                     let path = folder.join(&child.name);
-                    let score = score + place(&path.to_string_lossy());
-                    hits.push((score, path));
+                    let fits = !query.needs_disk()
+                        || fs::metadata(&path).is_ok_and(|m| query.matches_file(&path, &m));
+                    if fits {
+                        let score = score + place(&path.to_string_lossy());
+                        hits.push((score, path));
+                    }
                 }
                 if child.is_dir && searched(&child.name) {
                     next.push((folder.join(&child.name), ()));
@@ -569,6 +661,26 @@ mod tests {
         broken[16 + 4..16 + 8].copy_from_slice(&u32::MAX.to_le_bytes());
         fs::write(&file, broken).unwrap();
         assert!(Index::load(&file).is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn filters_by_size_date_and_contents() {
+        let root = tree("filters");
+        fs::write(root.join("docs/big.log"), vec![b'x'; 3000]).unwrap();
+        fs::write(root.join("docs/note.md"), "The Quarterly Numbers").unwrap();
+        let find = |text: &str| {
+            let hits = Mutex::new(Vec::new());
+            walk_find(&root, &q(text), false, &AtomicBool::new(false), |h| {
+                hits.lock().unwrap().extend(h);
+            });
+            names(&rank_again(hits.into_inner().unwrap()))
+        };
+        assert_eq!(find("size:>2kb"), ["big.log"]);
+        assert_eq!(find("note content:quarterly numbers"), ["note.md"]);
+        assert!(find("content:absent phrase").is_empty());
+        assert_eq!(find("big date:today"), ["big.log"]);
+        assert!(q("content:x").needs_disk() && !q("report").needs_disk());
         fs::remove_dir_all(&root).unwrap();
     }
 

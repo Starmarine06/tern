@@ -24,6 +24,13 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - Mapped drives, \\server\share paths, a server's shares, map and disconnect, sign in
 - Opens folders and drives for Windows (Settings, Default file manager)
 - Reopen a closed tab; %variables% and shell: in the address bar
+- The address bar runs commands, programs and links in the folder on screen
+- This PC, Recycle Bin (restore, delete, empty) and zip files opened like folders
+- Details, list, tiles and four icon sizes (Ctrl+Shift+1 to 7)
+- Search inside files (content:), by size (size:>10mb) and date (date:week)
+- Choose and resize columns; OneDrive online-only and kept marks
+- Right-button drag menu, hold over a folder to open it, drag a tab out
+- Window buttons on the tab row; dates in the Windows region format
 - Warns when a rename changes the extension; remembers window size and sort
 - Tabs: Ctrl+T, Ctrl+W, Ctrl+Tab, middle-click, drag to reorder, drop files on a tab
 - Windows' own file, folder and drive icons, with picture thumbnails in the list
@@ -36,18 +43,14 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 Blocks daily use
 - Win+E (registry set, Explorer still answered it; recheck after signing out)
 - "Show in folder" from browsers and other apps (they call Explorer directly)
-- This PC, Recycle Bin, and phones or cameras
-- Zip files opened like folders
+- Phones and cameras
 - Open and Save dialogs stay Explorer's (Windows offers no way to replace them)
 - An installer, an updater and a signed build
 
 Noticed within a week
-- Icon, list and tile views
 - Network neighbourhood browsing
-- Search inside file contents, and by size or date
-- Choose and resize columns
-- OneDrive sync status marks
-- Right-button drag menu, spring-loaded folders, dragging a tab out
+- Changing files inside a zip
+- Per-folder view memory
 
 ## Beyond the file window
 - Taskbar, Start, tray, notifications area, desktop icons, Win key shortcuts

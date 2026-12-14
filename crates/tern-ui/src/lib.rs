@@ -45,6 +45,12 @@ pub mod icon {
     pub const LINK: &str = "\u{E71B}";
     pub const MORE: &str = "\u{E712}";
     pub const SELECT_ALL: &str = "\u{E8B3}";
+    pub const PC: &str = "\u{E7F8}";
+    pub const BIN: &str = "\u{E74D}";
+    pub const CLOUD: &str = "\u{E753}";
+    pub const KEPT: &str = "\u{E73E}";
+    pub const VIEW: &str = "\u{E80A}";
+    pub const RESTORE: &str = "\u{E845}";
     pub const NEW_FOLDER: &str = "\u{E8F4}";
     pub const CUT: &str = "\u{E8C6}";
     pub const COPY: &str = "\u{E8C8}";

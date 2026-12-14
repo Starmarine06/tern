@@ -164,9 +164,38 @@ impl Files {
         if pressed(Modifiers::NONE, Key::Backspace) {
             self.up(ctx);
         }
+        for (n, key) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if pressed(Modifiers::COMMAND | Modifiers::SHIFT, key) {
+                self.settings.view = n;
+                self.save_settings();
+            }
+        }
+        // In a grid, up and down move a row and left and right one item.
+        let row = if self.settings.view == 0 && self.page() != Page::Gallery {
+            1
+        } else {
+            self.columns_across as isize
+        };
+        if row > 1 && pressed(Modifiers::NONE, Key::ArrowRight) {
+            self.step(1, modifiers.shift);
+        }
+        if row > 1 && pressed(Modifiers::NONE, Key::ArrowLeft) {
+            self.step(-1, modifiers.shift);
+        }
         for (key, step) in [
-            (Key::ArrowDown, 1),
-            (Key::ArrowUp, -1),
+            (Key::ArrowDown, row),
+            (Key::ArrowUp, -row),
             (Key::PageDown, PAGE),
             (Key::PageUp, -PAGE),
             (Key::End, isize::MAX),

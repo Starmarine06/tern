@@ -8,7 +8,10 @@ use tern_ui::{icon, palette};
 use tern_win::dnd::Zone;
 
 use crate::view::{glyph, highlight, icon_button, text};
-use crate::{Files, GALLERY, HOME, SETTINGS};
+use crate::{BIN, Files, GALLERY, HOME, PC, SETTINGS};
+
+/// Width of the minimise, maximise and close buttons.
+const BUTTON: f32 = 46.0;
 
 #[derive(Clone)]
 pub struct Tab {
@@ -48,6 +51,8 @@ fn title(dir: &std::path::Path, query: &str) -> String {
         Some(HOME) => "Home".into(),
         Some(GALLERY) => "Gallery".into(),
         Some(SETTINGS) => "Settings".into(),
+        Some(PC) => "This PC".into(),
+        Some(BIN) => "Recycle Bin".into(),
         _ => dir.file_name().map_or_else(
             || dir.display().to_string().trim_end_matches('\\').to_owned(),
             |n| n.to_string_lossy().into_owned(),
@@ -154,14 +159,82 @@ impl Files {
         self.switch_tab(next as usize, ctx);
     }
 
+    /// Minimise, maximise and close, and tells Windows which parts of the row
+    /// behave like a title bar.
+    fn window_buttons(&mut self, ui: &mut Ui, top: f32) {
+        let p = palette(ui.ctx());
+        let ctx = ui.ctx().clone();
+        let scale = ctx.pixels_per_point();
+        let maximised = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let row = ui.min_rect();
+        let start = ui.cursor().left();
+        let left = ctx.content_rect().right() - 3.0 * BUTTON;
+        let over_maximize = self.chrome.lock().is_ok_and(|a| a.over_maximize);
+        let mut maximize = [0.0; 4];
+        for (n, label) in ["Minimize window", "Maximize window", "Close window"]
+            .into_iter()
+            .enumerate()
+        {
+            let rect = Rect::from_min_size(pos2(left + n as f32 * BUTTON, top), vec2(BUTTON, 40.0));
+            let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+            let hot = response.hovered() || (n == 1 && over_maximize);
+            let pill = Rect::from_center_size(rect.center(), vec2(36.0, 30.0));
+            let close = n == 2;
+            if hot {
+                let fill = if close {
+                    egui::Color32::from_rgb(0xE5, 0x48, 0x4D)
+                } else {
+                    p.field
+                };
+                ui.painter().rect_filled(pill, CornerRadius::same(9), fill);
+            }
+            let color = match (hot, close) {
+                (true, true) => egui::Color32::WHITE,
+                (true, false) => p.text,
+                _ => p.muted,
+            };
+            let symbol = match n {
+                0 => "\u{E921}",
+                1 if maximised => "\u{E923}",
+                1 => "\u{E922}",
+                _ => "\u{E8BB}",
+            };
+            glyph(ui, rect.center(), symbol, 10.0, color);
+            if n == 1 {
+                maximize = [rect.left(), rect.top(), rect.right(), rect.bottom()];
+            }
+            if response.clicked() {
+                use egui::ViewportCommand;
+                ctx.send_viewport_cmd(match n {
+                    0 => ViewportCommand::Minimized(true),
+                    1 => ViewportCommand::Maximized(!maximised),
+                    _ => ViewportCommand::Close,
+                });
+            }
+        }
+        if let Ok(mut areas) = self.chrome.lock() {
+            let pixels = |r: [f32; 4]| r.map(|v| v * scale);
+            areas.maximize = pixels(maximize);
+            areas.caption = vec![
+                // The gap after the tabs, and the sliver above them.
+                pixels([start + 4.0, top, left, row.bottom().max(top + 38.0)]),
+                pixels([0.0, top, left, top + 5.0]),
+            ];
+        }
+    }
+
     pub fn tab_strip(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let ctx = ui.ctx().clone();
-        let (mut switch, mut close, mut swap) = (None, None, None);
+        let (mut switch, mut close, mut swap, mut tear) = (None, None, None, None);
+        let top = ui.cursor().top();
+        ui.add_space(6.0);
         let count = self.tabs.len();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            let room = ui.available_width() - 40.0;
+            // Leaves space for "+", a place to grab the window, and its buttons.
+            let room = ui.available_width() - 40.0 - 90.0 - 3.0 * BUTTON;
             let width = (room / count as f32 - 3.0).clamp(44.0, 210.0);
             for n in 0..count {
                 let active = n == self.active;
@@ -185,6 +258,8 @@ impl Files {
                     Some(HOME) => icon::HOME,
                     Some(GALLERY) => icon::GALLERY,
                     Some(SETTINGS) => icon::SETTINGS,
+                    Some(PC) => icon::PC,
+                    Some(BIN) => icon::BIN,
                     _ => icon::FOLDER,
                 };
                 let real = folder.then(|| self.file_icon(ui, &dir, true, None, 16.0));
@@ -215,6 +290,14 @@ impl Files {
                 } else if response.clicked() {
                     switch = Some(n);
                 }
+                if response.drag_stopped()
+                    && count > 1
+                    && ui
+                        .input(|i| i.pointer.interact_pos())
+                        .is_some_and(|at| at.y > rect.bottom() + 80.0)
+                {
+                    tear = Some((n, dir.clone()));
+                }
                 if response.dragged()
                     && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
                 {
@@ -237,6 +320,7 @@ impl Files {
             if icon_button(ui, "\u{E710}", "New tab", true).clicked() {
                 self.new_tab(HOME.into(), true, &ctx);
             }
+            self.window_buttons(ui, top);
         });
         if let Some((from, to)) = swap {
             self.park();
@@ -247,7 +331,10 @@ impl Files {
                 self.active = from;
             }
         }
-        if let Some(n) = close {
+        if let Some((n, dir)) = tear {
+            self.new_window(&dir);
+            self.close_tab(n, &ctx);
+        } else if let Some(n) = close {
             self.close_tab(n, &ctx);
         } else if let Some(n) = switch {
             self.switch_tab(n, &ctx);

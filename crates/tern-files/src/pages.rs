@@ -5,16 +5,13 @@ use std::path::PathBuf;
 use eframe::egui::{
     self, CornerRadius, Rect, Role, Sense, ThemePreference, Ui, WidgetInfo, pos2, vec2,
 };
-use tern_core::{Kind, human_size};
+use tern_core::human_size;
 use tern_ui::{icon, palette};
 use tern_win::defaults::Takeover;
 use tern_win::dnd::Zone;
 
-use crate::Files;
-use crate::list::file_name;
 use crate::view::{glyph, highlight, text};
-
-const CELL: f32 = 168.0;
+use crate::{Files, Page};
 
 impl Files {
     /// A clickable card for a folder or drive.
@@ -75,7 +72,7 @@ impl Files {
 
     pub fn search_page(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
-        let in_folder = !self.dir.to_string_lossy().starts_with("::");
+        let in_folder = !self.dir.to_string_lossy().starts_with("::") && self.zip.is_none();
         ui.horizontal(|ui| {
             if in_folder {
                 let name = self.dir.file_name().unwrap_or(self.dir.as_os_str());
@@ -142,83 +139,17 @@ impl Files {
                 self.card(ui, icon::DRIVE, &name, Some(detail), path);
             }
         });
-        heading(ui, "Recent files");
-        self.background(ui);
-        self.rows(ui);
+        // This PC is the same page without the recent files.
+        if self.page() == Page::Home {
+            heading(ui, "Recent files");
+            self.background(ui);
+            self.rows(ui);
+        }
     }
 
     pub fn gallery_page(&mut self, ui: &mut Ui) {
-        let p = palette(ui.ctx());
         self.background(ui);
-        if self.shown.is_empty() {
-            self.empty_note(ui);
-            return;
-        }
-        let across = ((ui.available_width() / CELL) as usize).max(1);
-        let rows = self.shown.len().div_ceil(across);
-        let jump = std::mem::take(&mut self.scroll_to_selected)
-            .then(|| {
-                let lead = self.selection.lead()?;
-                self.shown.iter().position(|&i| i == lead)
-            })
-            .flatten();
-        let mut opened = None;
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        Self::scroll_area()
-            .id_salt("gallery")
-            .show_rows(ui, CELL, rows, |ui, range| {
-                let left = ui.max_rect().left();
-                let top = ui.max_rect().top() - range.start as f32 * CELL;
-                let cell = move |n: usize| {
-                    let at = pos2((n % across) as f32 * CELL, (n / across) as f32 * CELL);
-                    Rect::from_min_size(at, vec2(CELL, CELL))
-                };
-                if let Some(n) = jump {
-                    ui.scroll_to_rect(cell(n).translate(vec2(left, top)), None);
-                }
-                for row in range {
-                    ui.horizontal(|ui| {
-                        for n in row * across..((row + 1) * across).min(self.shown.len()) {
-                            let index = self.shown[n];
-                            let entry = &self.entries[index];
-                            let (path, modified) = (self.dir.join(&entry.name), entry.modified);
-                            let video = entry.kind() == Kind::Video;
-                            let name = file_name(&entry.name).to_owned();
-                            let (rect, response) =
-                                ui.allocate_exact_size(vec2(CELL, CELL), Sense::click_and_drag());
-                            let selected = self.selection.contains(index);
-                            highlight(ui, rect.shrink(3.0), &response, selected, p);
-                            let frame = rect.shrink(10.0);
-                            if let Some(texture) = self.picture(&path, modified, 256, false) {
-                                let full = texture.resolution_vec2();
-                                let scale = (frame.width() / full.x).min(frame.height() / full.y);
-                                let target = Rect::from_center_size(frame.center(), full * scale);
-                                egui::Image::new(&texture)
-                                    .corner_radius(6)
-                                    .paint_at(ui, target);
-                            } else {
-                                ui.painter()
-                                    .rect_filled(frame, CornerRadius::same(6), p.surface);
-                            }
-                            if video {
-                                glyph(ui, frame.center(), icon::VIDEO, 26.0, egui::Color32::WHITE);
-                            }
-                            response.widget_info(|| {
-                                WidgetInfo::selected(Role::Button, true, selected, &name)
-                            });
-                            let response = response.on_hover_text(&name);
-                            if self.item_input(ui, &response, index, true) {
-                                opened = Some(index);
-                            }
-                        }
-                    });
-                }
-                self.update_band(ui, pos2(left, top), cell);
-            });
-        if let Some(index) = opened {
-            let ctx = ui.ctx().clone();
-            self.open(index, &ctx);
-        }
+        self.grid(ui, crate::grid::GALLERY);
     }
 
     pub fn settings_page(&mut self, ui: &mut Ui) {

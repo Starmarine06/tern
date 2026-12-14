@@ -27,6 +27,12 @@ pub struct Settings {
     /// 0 name, 1 size, 2 date.
     pub sort: usize,
     pub ascending: bool,
+    /// Index into `grid::VIEWS`.
+    pub view: usize,
+    /// Which of the Modified, Type and Size columns are shown.
+    pub columns: [bool; 3],
+    /// Widths of the Modified and Type columns.
+    pub widths: (u32, u32),
 }
 
 impl Default for Settings {
@@ -48,6 +54,9 @@ impl Default for Settings {
             window: (1180, 720),
             sort: 0,
             ascending: true,
+            view: 0,
+            columns: [true; 3],
+            widths: (150, 110),
         }
     }
 }
@@ -76,6 +85,12 @@ impl Settings {
                 "pin" => settings.pins.push(value.into()),
                 "black" => settings.black = on,
                 "stripes" => settings.stripes = on,
+                "view" => settings.view = value.parse().unwrap_or(0).min(6),
+                "col_modified" => settings.columns[0] = on,
+                "col_type" => settings.columns[1] = on,
+                "col_size" => settings.columns[2] = on,
+                "w_modified" => settings.widths.0 = value.parse().unwrap_or(150).clamp(60, 500),
+                "w_type" => settings.widths.1 = value.parse().unwrap_or(110).clamp(60, 500),
                 "rich_preview" => settings.rich_preview = on,
                 "ascending" => settings.ascending = on,
                 // Numbers are clamped so a hand-edited file can't break the window.
@@ -120,6 +135,12 @@ impl Settings {
             self.sort,
             self.ascending
         ));
+        let [modified, kind, size] = self.columns;
+        text.push_str(&format!(
+            "view={}\ncol_modified={modified}\ncol_type={kind}\ncol_size={size}\n\
+             w_modified={}\nw_type={}\n",
+            self.view, self.widths.0, self.widths.1
+        ));
         for pin in &self.pins {
             text.push_str(&format!("pin={}\n", pin.display()));
         }
@@ -162,6 +183,9 @@ mod tests {
             window: (900, 600),
             sort: 2,
             ascending: false,
+            view: 4,
+            columns: [true, false, true],
+            widths: (200, 90),
         };
         let text = settings.to_text() + "from_the_future=1\n";
         assert_eq!(Settings::parse(&text), settings);

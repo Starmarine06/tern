@@ -2,6 +2,7 @@
 
 mod actions;
 mod context;
+mod grid;
 mod icons;
 mod input;
 mod list;
@@ -10,13 +11,14 @@ mod places;
 mod preview;
 mod search;
 mod settings;
+mod special;
 mod tabs;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -37,8 +39,14 @@ use settings::Settings;
 const HOME: &str = "::home";
 const GALLERY: &str = "::gallery";
 const SETTINGS: &str = "::settings";
+const PC: &str = "::pc";
+const BIN: &str = "::bin";
 
-type Listing = (std::io::Result<Vec<Entry>>, Duration);
+type Listing = (
+    std::io::Result<Vec<Entry>>,
+    Duration,
+    HashMap<String, special::Label>,
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -48,6 +56,12 @@ enum Page {
     Settings,
     /// The shares of a `\\\\server`.
     Server,
+    /// This PC: folders and drives.
+    Pc,
+    /// The Recycle Bin.
+    Bin,
+    /// Inside a zip file, which is read only.
+    Zip,
     /// Results for what is typed in the search box.
     Search,
 }
@@ -90,6 +104,11 @@ struct Files {
     places: Vec<Place>,
     drives: Vec<Drive>,
     drives_loading: Option<Receiver<Vec<Drive>>>,
+    /// Free space may have changed; reread when a moment has passed.
+    drives_stale: bool,
+    drives_read: Instant,
+    /// When the refresh button last started turning.
+    spun: Option<Instant>,
 
     settings: Settings,
     /// Where settings are saved; the tests use none.
@@ -125,9 +144,23 @@ struct Files {
     /// Folders drawn this frame, offered to drag and drop.
     zones: Vec<dnd::Zone>,
     board: dnd::Shared,
+    /// The parts of the tab row that act as a title bar.
+    chrome: tern_win::chrome::Shared,
     thumbs: thumbs::Thumbs,
     pictures: HashMap<thumbs::Key, Picture>,
     text_preview: preview::Text,
+    /// The archive and folder within it, when looking inside a zip.
+    zip: Option<(PathBuf, String)>,
+    /// Real names for Recycle Bin entries.
+    labels: HashMap<String, special::Label>,
+    /// How many items a grid row holds, for the arrow keys.
+    columns_across: usize,
+    /// A right-button drag waiting for the user to say what to do.
+    asking: Option<dnd::Dropped>,
+    /// The folder under a drag, and since when.
+    springing: Option<(PathBuf, Instant)>,
+    /// Where the pointer last was during a drag.
+    drop_point: Option<egui::Pos2>,
     /// Hosts document and video previews; none without a real window.
     previewer: Option<tern_win::previewer::Previewer>,
     live: preview::Live,
@@ -172,6 +205,9 @@ impl Files {
             places: places::folders(),
             drives: Vec::new(),
             drives_loading: None,
+            drives_stale: false,
+            drives_read: Instant::now(),
+            spun: None,
             settings,
             settings_file,
             renaming: None,
@@ -195,9 +231,16 @@ impl Files {
             dragged: Vec::new(),
             zones: Vec::new(),
             board: dnd::Shared::default(),
+            chrome: Default::default(),
             thumbs: thumbs::Thumbs::new(move || wake.request_repaint()),
             pictures: HashMap::new(),
             text_preview: preview::Text::default(),
+            zip: None,
+            labels: HashMap::new(),
+            columns_across: 1,
+            asking: None,
+            springing: None,
+            drop_point: None,
             previewer: None,
             live: preview::Live::default(),
         };
@@ -214,6 +257,9 @@ impl Files {
             Some(HOME) => Page::Home,
             Some(GALLERY) => Page::Gallery,
             Some(SETTINGS) => Page::Settings,
+            Some(PC) => Page::Pc,
+            Some(BIN) => Page::Bin,
+            _ if self.zip.is_some() => Page::Zip,
             _ if tern_win::network::server_of(&self.dir).is_some() => Page::Server,
             _ => Page::Folder,
         }
@@ -236,6 +282,8 @@ impl Files {
             });
         });
         self.drives_loading = Some(rx);
+        self.drives_stale = false;
+        self.drives_read = Instant::now();
     }
 
     /// Reads the page on another thread so a slow drive never freezes the window.
@@ -244,9 +292,11 @@ impl Files {
             return self.run_search(ctx);
         }
         let (tx, rx) = channel();
+        let zip = self.zip.clone();
         let (target, page, ctx2) = (self.dir.clone(), self.page(), ctx.clone());
         std::thread::spawn(move || {
             let start = Instant::now();
+            let mut labels = HashMap::new();
             let result = match page {
                 Page::Folder => tern_core::list_dir(&target),
                 Page::Home => Ok(tern_win::shell::recent(30)
@@ -263,10 +313,19 @@ impl Files {
                     )
                     .map(|found| found.iter().map(|s| tern_core::share_entry(s)).collect()),
                 // Searches run elsewhere.
-                Page::Settings | Page::Search => Ok(Vec::new()),
+                Page::Settings | Page::Search | Page::Pc => Ok(Vec::new()),
+                Page::Bin => {
+                    let (entries, found) = special::recycled();
+                    labels = found;
+                    Ok(entries)
+                }
+                Page::Zip => match &zip {
+                    Some((archive, folder)) => tern_core::archive::list(archive, folder),
+                    None => Ok(Vec::new()),
+                },
             };
             // Fails only if the user already moved on to another folder.
-            let _ = tx.send((result, start.elapsed()));
+            let _ = tx.send((result, start.elapsed(), labels));
             ctx2.request_repaint();
         });
         self.loading = Some(rx);
@@ -274,7 +333,11 @@ impl Files {
 
     /// Shows a different folder or page.
     fn load(&mut self, dir: PathBuf, ctx: &egui::Context) {
+        self.drives_stale = true;
         self.path_text = dir.display().to_string();
+        self.zip = tern_core::archive::split(&dir);
+        self.labels.clear();
+        self.asking = None;
         self.dir = dir;
         self.entries.clear();
         self.shown.clear();
@@ -305,6 +368,7 @@ impl Files {
                 .collect();
         }
         self.refreshed = Instant::now();
+        self.drives_stale = true;
         self.read(ctx);
     }
 
@@ -352,11 +416,14 @@ impl Files {
     }
 
     fn up(&mut self, ctx: &egui::Context) {
-        let Some(folder) = self.folder() else { return };
-        if let Some(parent) = folder.parent().map(Path::to_path_buf) {
+        if !matches!(self.page(), Page::Folder | Page::Zip | Page::Server) {
+            return;
+        }
+        let folder = self.dir.clone();
+        if let Some(parent) = folder.parent().filter(|p| !p.as_os_str().is_empty()) {
             // Leaves the folder we came from selected.
             let from = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-            self.go(parent, ctx);
+            self.go(parent.to_path_buf(), ctx);
             self.select_after.extend(from);
         }
     }
@@ -370,22 +437,48 @@ impl Files {
         self.focus_path = true;
     }
 
+    /// What the address bar does with Enter: go there, or else run it.
     fn go_to_typed(&mut self, ctx: &egui::Context) {
-        let typed = tern_core::expand(self.path_text.trim().trim_matches('"'));
-        let target = if typed.to_lowercase().starts_with("shell:") {
-            tern_win::shell::resolve(&typed).unwrap_or_else(|| typed.clone().into())
+        let typed = tern_core::expand(self.path_text.trim());
+        if typed.is_empty() {
+            return;
+        }
+        let bare = typed.trim_matches('"');
+        let page = match bare.to_lowercase().as_str() {
+            "home" => Some(HOME),
+            "this pc" => Some(PC),
+            "recycle bin" => Some(BIN),
+            "gallery" => Some(GALLERY),
+            "settings" => Some(SETTINGS),
+            _ => None,
+        };
+        if let Some(page) = page {
+            return self.go(page.into(), ctx);
+        }
+        let folder = self.folder();
+        let target = if bare.to_lowercase().starts_with("shell:") {
+            tern_win::shell::resolve(bare).unwrap_or_else(|| bare.into())
         } else {
-            PathBuf::from(typed)
+            // Names typed on their own are looked for in the current folder.
+            match &folder {
+                Some(here) if !bare.is_empty() => here.join(bare),
+                _ => bare.into(),
+            }
         };
         // Checking a server can take a while, so a network path is simply opened.
-        if target.to_string_lossy().starts_with("\\\\") || target.is_dir() {
-            self.go(target, ctx);
-        } else {
-            self.message = Some(format!("Not a folder: {}", target.display()));
+        let network = bare.starts_with("\\\\");
+        if network || target.is_dir() || tern_core::archive::split(&target).is_some() {
+            return self.go(target, ctx);
+        }
+        if let Err(err) = tern_win::shell::run(self.owner, &typed, folder.as_deref()) {
+            self.message = Some(format!("Could not run \"{typed}\": {}", err.message()));
         }
     }
 
     fn open(&mut self, index: usize, ctx: &egui::Context) {
+        if self.open_special(index, ctx) {
+            return;
+        }
         let Some(entry) = self.entries.get(index) else {
             return;
         };
@@ -415,6 +508,35 @@ impl Files {
         tern_core::sort(&mut self.entries, self.sort_by, self.ascending);
         self.select_names(&chosen);
         self.refresh_view();
+    }
+
+    /// Holding a drag over a folder opens it, as in Explorer.
+    fn spring_open(&mut self, ctx: &egui::Context) {
+        let over = self
+            .board
+            .lock()
+            .ok()
+            .and_then(|b| b.hover.as_ref().map(|z| z.folder.clone()))
+            .filter(|folder| *folder != self.dir);
+        let Some(over) = over else {
+            self.springing = None;
+            return;
+        };
+        match &self.springing {
+            Some((folder, since)) if *folder == over => {
+                let wait = Duration::from_millis(900).saturating_sub(since.elapsed());
+                if wait.is_zero() {
+                    self.springing = None;
+                    self.go(over, ctx);
+                } else {
+                    ctx.request_repaint_after(wait);
+                }
+            }
+            _ => {
+                self.springing = Some((over, Instant::now()));
+                ctx.request_repaint_after(Duration::from_millis(900));
+            }
+        }
     }
 
     fn remember_sort(&mut self) {
@@ -472,7 +594,25 @@ impl Files {
 
     fn receive(&mut self, ctx: &egui::Context) {
         while let Some(Ok(drives)) = self.drives_loading.as_ref().map(Receiver::try_recv) {
+            let mut drives = drives;
+            for drive in &mut drives {
+                if drive.total == 0
+                    && drive.remote.is_some()
+                    && let Some(known) = self.drives.iter().find(|d| d.path == drive.path)
+                {
+                    (drive.free, drive.total) = (known.free, known.total);
+                }
+            }
             self.drives = drives;
+        }
+        // Many changes in a burst still mean only one reread.
+        if self.drives_stale {
+            let wait = Duration::from_secs(1).saturating_sub(self.drives_read.elapsed());
+            if wait.is_zero() {
+                self.load_drives(ctx);
+            } else {
+                ctx.request_repaint_after(wait);
+            }
         }
         self.receive_jobs(ctx);
         self.receive_drops(ctx);
@@ -494,7 +634,7 @@ impl Files {
     }
 
     fn receive_listing(&mut self) {
-        let Some(Ok((result, took))) = self.loading.as_ref().map(Receiver::try_recv) else {
+        let Some(Ok((result, took, labels))) = self.loading.as_ref().map(Receiver::try_recv) else {
             return;
         };
         self.loading = None;
@@ -506,6 +646,7 @@ impl Files {
                     tern_core::sort(&mut entries, self.sort_by, self.ascending);
                 }
                 self.entries = entries;
+                self.labels = labels;
                 self.failed = false;
                 let wanted = std::mem::take(&mut self.select_after);
                 self.select_names(&wanted);
@@ -541,11 +682,22 @@ impl Files {
                 .fill(fill)
                 .inner_margin(egui::Margin::symmetric(x, y))
         };
+        let title = egui::Frame::new()
+            .fill(p.surface)
+            .inner_margin(egui::Margin {
+                left: 8,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            });
+        egui::Panel::top("titlebar")
+            .show_separator_line(false)
+            .frame(title)
+            .show(ui, |ui| self.tab_strip(ui));
         egui::Panel::top("toolbar")
             .show_separator_line(false)
             .frame(bar(p.surface, 8, 8))
             .show(ui, |ui| {
-                self.tab_strip(ui);
                 self.toolbar(ui);
                 self.command_bar(ui);
             });
@@ -580,7 +732,8 @@ impl Files {
         egui::CentralPanel::default_margins()
             .frame(bar(p.window, 8, 4))
             .show(ui, |ui| match self.page() {
-                Page::Folder | Page::Server => self.folder_page(ui),
+                Page::Folder | Page::Server | Page::Bin | Page::Zip => self.folder_page(ui),
+                Page::Pc => self.home_page(ui),
                 Page::Home => self.home_page(ui),
                 Page::Gallery => self.gallery_page(ui),
                 Page::Settings => self.settings_page(ui),
@@ -589,6 +742,7 @@ impl Files {
         self.context_popup(&ctx);
         self.sync_previews(&ctx);
         self.publish_zones(&ctx);
+        self.spring_open(&ctx);
         self.remember_window(&ctx);
     }
 }
@@ -666,6 +820,13 @@ fn main() -> eframe::Result {
             if let Ok(RawWindowHandle::Win32(window)) = cc.window_handle().map(|h| h.as_raw()) {
                 files.owner = window.hwnd.get();
                 let redraw = cc.egui_ctx.clone();
+                let (areas, again) = (files.chrome.clone(), cc.egui_ctx.clone());
+                if let Err(err) = tern_win::chrome::install(files.owner, areas, move || {
+                    again.request_repaint();
+                }) {
+                    files.message =
+                        Some(format!("Could not draw the title bar: {}", err.message()));
+                }
                 files.previewer = tern_win::previewer::Previewer::new(files.owner, move || {
                     redraw.request_repaint();
                 });

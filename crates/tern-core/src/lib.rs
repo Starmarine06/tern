@@ -1,6 +1,8 @@
 //! Folder listing, sorting and filtering, with no UI code.
 
+pub mod archive;
 pub mod fastcopy;
+pub mod recycle;
 pub mod search;
 mod select;
 
@@ -21,6 +23,7 @@ pub struct Entry {
     pub hidden: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub cloud: Cloud,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +46,31 @@ pub enum Kind {
     Other,
 }
 
+/// Where a OneDrive (or other cloud) file's contents are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Cloud {
+    #[default]
+    Local,
+    /// Only a placeholder is here: reading it downloads it.
+    Online,
+    /// Marked to be kept on this PC.
+    Kept,
+}
+
 impl Entry {
+    /// An item that isn't a file on disk, such as one inside a zip.
+    pub fn plain(name: String, is_dir: bool, size: u64) -> Self {
+        Self {
+            key: name.to_lowercase(),
+            name,
+            is_dir,
+            hidden: false,
+            size,
+            modified: None,
+            cloud: Cloud::Local,
+        }
+    }
+
     fn extension(&self) -> Option<&str> {
         let (stem, ext) = self.key.rsplit_once('.')?;
         (!stem.is_empty()).then_some(ext)
@@ -104,11 +131,35 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<Entry>> {
             is_dir,
             hidden: meta.as_ref().is_some_and(is_hidden),
             size: meta.as_ref().filter(|_| !is_dir).map_or(0, |m| m.len()),
+            cloud: meta.as_ref().map(cloud).unwrap_or_default(),
             modified: meta.and_then(|m| m.modified().ok()),
             name,
         });
     }
     Ok(entries)
+}
+
+fn cloud_state(attributes: u32) -> Cloud {
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    const PINNED: u32 = 0x0008_0000;
+    if attributes & RECALL_ON_DATA_ACCESS != 0 {
+        Cloud::Online
+    } else if attributes & PINNED != 0 {
+        Cloud::Kept
+    } else {
+        Cloud::Local
+    }
+}
+
+#[cfg(windows)]
+fn cloud(meta: &fs::Metadata) -> Cloud {
+    use std::os::windows::fs::MetadataExt;
+    cloud_state(meta.file_attributes())
+}
+
+#[cfg(not(windows))]
+fn cloud(_: &fs::Metadata) -> Cloud {
+    cloud_state(0)
 }
 
 #[cfg(windows)]
@@ -134,6 +185,7 @@ pub fn entry_for(path: &Path) -> Option<Entry> {
         hidden: is_hidden(&meta),
         size: if meta.is_dir() { 0 } else { meta.len() },
         modified: meta.modified().ok(),
+        cloud: cloud(&meta),
     })
 }
 
@@ -149,6 +201,7 @@ pub fn share_entry(path: &Path) -> Entry {
         hidden: false,
         size: 0,
         modified: None,
+        cloud: Cloud::Local,
     }
 }
 
@@ -267,6 +320,7 @@ mod tests {
             hidden: false,
             size,
             modified: None,
+            cloud: Cloud::Local,
         }
     }
 
@@ -350,6 +404,13 @@ mod tests {
         let temp = std::env::var("TEMP").unwrap();
         assert_eq!(expand("%TEMP%\\x"), format!("{temp}\\x"));
         assert_eq!(expand("%nope_404%\\100%"), "%nope_404%\\100%");
+    }
+
+    #[test]
+    fn reads_cloud_attributes() {
+        assert_eq!(cloud_state(0x20), Cloud::Local);
+        assert_eq!(cloud_state(0x0040_0020), Cloud::Online);
+        assert_eq!(cloud_state(0x0008_0020), Cloud::Kept);
     }
 
     #[test]

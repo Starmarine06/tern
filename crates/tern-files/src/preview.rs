@@ -10,9 +10,8 @@ use tern_core::{Kind, human_size};
 use tern_ui::{icon, palette};
 use tern_win::previewer::can_preview;
 
-use crate::Files;
-use crate::list::file_name;
 use crate::view::kind_icon;
+use crate::{Files, Page};
 
 /// The most of a text file that is read.
 const HEAD: u64 = 6 * 1024;
@@ -350,7 +349,14 @@ impl Files {
         };
         let path = self.dir.join(&entry.name);
         let width = ui.available_width();
-        let rich = self.settings.rich_preview && self.previewer.is_some() && !entry.is_dir;
+        // Reading an online-only file would download it.
+        let online = entry.cloud == tern_core::Cloud::Online;
+        let inside = self.page() == Page::Zip;
+        let rich = self.settings.rich_preview
+            && self.previewer.is_some()
+            && !entry.is_dir
+            && !online
+            && !inside;
         if self
             .live
             .playing
@@ -369,14 +375,16 @@ impl Files {
             self.details(ui, &path, &entry);
             return;
         }
-        let text = matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other)
-            .then(|| {
-                let ctx = ui.ctx().clone();
-                self.text_preview
-                    .get(&path, entry.modified, &ctx)
-                    .map(str::to_owned)
-            })
-            .flatten();
+        let text = (!online
+            && !inside
+            && matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other))
+        .then(|| {
+            let ctx = ui.ctx().clone();
+            self.text_preview
+                .get(&path, entry.modified, &ctx)
+                .map(str::to_owned)
+        })
+        .flatten();
         if let Some(text) = text {
             egui::Frame::new()
                 .fill(p.window)
@@ -393,7 +401,10 @@ impl Files {
                 });
         } else {
             let (area, _) = ui.allocate_exact_size(vec2(width, 220.0), egui::Sense::hover());
-            if let Some(texture) = self.picture(&path, entry.modified, 512, false) {
+            let large = (!online && !inside)
+                .then(|| self.picture(&path, entry.modified, 512, false))
+                .flatten();
+            if let Some(texture) = large {
                 let full = texture.resolution_vec2();
                 let scale = (area.width() / full.x).min(area.height() / full.y).min(1.0);
                 let target = egui::Rect::from_center_size(area.center(), full * scale);
@@ -418,7 +429,9 @@ impl Files {
         let p = palette(ui.ctx());
         let muted = |text: String| egui::RichText::new(text).small().color(p.muted);
         ui.add_space(10.0);
-        ui.add(egui::Label::new(egui::RichText::new(file_name(&entry.name)).size(16.0)).wrap());
+        ui.add(
+            egui::Label::new(egui::RichText::new(self.label(entry).to_owned()).size(16.0)).wrap(),
+        );
         ui.label(muted(entry.type_label()));
         ui.add_space(8.0);
         egui::Grid::new("details")
@@ -434,8 +447,7 @@ impl Files {
                     row(ui, "Size", human_size(entry.size));
                 }
                 if let Some(time) = entry.modified {
-                    let local: chrono::DateTime<chrono::Local> = time.into();
-                    row(ui, "Modified", local.format("%d %b %Y, %H:%M").to_string());
+                    row(ui, "Modified", tern_win::locale::date_time(time));
                 }
                 if let Some(folder) = path.parent() {
                     row(ui, "Folder", folder.display().to_string());

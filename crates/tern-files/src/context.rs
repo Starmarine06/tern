@@ -17,6 +17,10 @@ const WIDTH: f32 = 250.0;
 pub enum Kind {
     Items,
     Background,
+    Views,
+    Columns,
+    /// After a right-button drag.
+    Dropped,
 }
 
 pub struct Popup {
@@ -24,8 +28,28 @@ pub struct Popup {
     kind: Kind,
 }
 
+impl Popup {
+    pub fn at(at: Pos2, kind: Kind) -> Self {
+        Self { at, kind }
+    }
+
+    pub fn below(button: egui::Rect, kind: Kind) -> Self {
+        Self::at(button.left_bottom() + vec2(0.0, 4.0), kind)
+    }
+}
+
 #[derive(Clone)]
 enum Do {
+    View(usize),
+    Column(usize),
+    DropCopy,
+    DropMove,
+    DropShortcut,
+    Cancel,
+    Restore,
+    Purge,
+    EmptyBin,
+    ExtractAll,
     Open,
     NewTab(PathBuf),
     NewWindow(PathBuf),
@@ -139,6 +163,55 @@ impl Files {
         if let Some(at) = ui.input(|i| i.pointer.interact_pos()) {
             self.popup = Some(Popup { at, kind });
         }
+    }
+
+    /// The short menus: views, columns, right-drop, Recycle Bin and zip items.
+    fn short_menu(&mut self, ui: &mut Ui, kind: Kind) -> Option<Do> {
+        let mut chosen = None;
+        let mut line = |ui: &mut Ui, symbol: &str, label: &str, action: Do| {
+            if entry(ui, symbol, label, "", true) {
+                chosen = Some(action);
+            }
+        };
+        let tick = |on: bool| if on { icon::KEPT } else { " " };
+        match kind {
+            Kind::Views => {
+                for (n, name) in crate::grid::VIEWS.iter().enumerate() {
+                    line(ui, tick(self.settings.view == n), name, Do::View(n));
+                }
+            }
+            Kind::Columns => {
+                for (n, name) in ["Modified", "Type", "Size"].iter().enumerate() {
+                    line(ui, tick(self.settings.columns[n]), name, Do::Column(n));
+                }
+            }
+            Kind::Dropped => {
+                line(ui, icon::COPY, "Copy here", Do::DropCopy);
+                line(ui, icon::CUT, "Move here", Do::DropMove);
+                line(ui, icon::LINK, "Create shortcut here", Do::DropShortcut);
+                divider(ui);
+                line(ui, " ", "Cancel", Do::Cancel);
+            }
+            _ if self.page() == Page::Bin => {
+                if !self.selection.is_empty() && kind == Kind::Items {
+                    line(ui, icon::RESTORE, "Restore", Do::Restore);
+                    line(ui, icon::DELETE, "Delete permanently", Do::Purge);
+                    divider(ui);
+                }
+                line(ui, icon::BIN, "Empty Recycle Bin", Do::EmptyBin);
+                line(ui, icon::REFRESH, "Refresh", Do::Refresh);
+            }
+            _ => {
+                if kind == Kind::Items {
+                    line(ui, icon::OPEN, "Open", Do::Open);
+                    line(ui, icon::COPY, "Copy", Do::Copy);
+                    divider(ui);
+                }
+                line(ui, icon::ARCHIVE, "Extract all", Do::ExtractAll);
+                line(ui, icon::SELECT_ALL, "Select all", Do::SelectAll);
+            }
+        }
+        chosen
     }
 
     fn item_menu(&mut self, ui: &mut Ui) -> Option<Do> {
@@ -295,6 +368,38 @@ impl Files {
 
     fn carry_out(&mut self, action: Do, ctx: &egui::Context) {
         match action {
+            Do::View(view) => {
+                self.settings.view = view;
+                self.save_settings();
+            }
+            Do::Column(n) => {
+                self.settings.columns[n] = !self.settings.columns[n];
+                self.save_settings();
+            }
+            Do::DropCopy | Do::DropMove | Do::DropShortcut => {
+                if let Some(mut drop) = self.asking.take() {
+                    if matches!(action, Do::DropShortcut) {
+                        for item in &drop.items {
+                            if let Err(err) = shell::shortcut(item, &drop.into) {
+                                self.message = Some(err.message());
+                            }
+                        }
+                        self.refresh(ctx);
+                    } else {
+                        drop.copy = matches!(action, Do::DropCopy);
+                        drop.ask = false;
+                        if let Ok(mut board) = self.board.lock() {
+                            board.dropped.push(drop);
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            Do::Cancel => self.asking = None,
+            Do::Restore => self.restore_selection(ctx),
+            Do::Purge => self.purge_selection(ctx),
+            Do::EmptyBin => self.empty_bin(ctx),
+            Do::ExtractAll => self.extract_all(ctx),
             Do::Open => {
                 if let Some(index) = self.selection.lead() {
                     self.open(index, ctx);
@@ -387,9 +492,11 @@ impl Files {
                     .show(ui, |ui| {
                         ui.set_width(WIDTH);
                         ui.spacing_mut().item_spacing.y = 0.0;
+                        let special = matches!(self.page(), Page::Bin | Page::Zip);
                         chosen = match kind {
-                            Kind::Items => self.item_menu(ui),
-                            Kind::Background => self.folder_menu(ui),
+                            Kind::Items if !special => self.item_menu(ui),
+                            Kind::Background if !special => self.folder_menu(ui),
+                            _ => self.short_menu(ui, kind),
                         };
                     });
             });

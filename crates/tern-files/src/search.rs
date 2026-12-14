@@ -1,6 +1,6 @@
 //! Runs searches in the background and keeps the index of the PC fresh.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, RwLock};
@@ -215,6 +215,7 @@ impl Searcher {
         self.cancel = Arc::default();
         let job = Job {
             query,
+            roots: self.roots.clone(),
             scope,
             hidden,
             shared: self.shared.clone(),
@@ -230,6 +231,7 @@ impl Searcher {
 
 struct Job {
     query: Query,
+    roots: Vec<PathBuf>,
     /// `None` searches the whole PC.
     scope: Option<PathBuf>,
     hidden: bool,
@@ -294,32 +296,41 @@ impl Job {
     }
 
     /// Without an index yet, reads the folder directly and shows matches as they come.
-    fn search_disk(&self, folder: &Path) {
+    fn search_disk(&self, folders: &[PathBuf]) {
         let hits = Mutex::new((Vec::<(u32, PathBuf)>::new(), Instant::now()));
         let best = |found: &mut Vec<(u32, PathBuf)>| {
             found.sort();
             found.truncate(LIMIT);
             entries(found.iter().map(|f| f.1.clone()))
         };
-        walk_find(folder, &self.query, self.hidden, &self.cancel, |batch| {
-            let Ok(mut hits) = hits.lock() else { return };
-            hits.0.extend(batch);
-            if hits.1.elapsed() > Duration::from_millis(150) {
-                self.report(best(&mut hits.0), false);
-                hits.1 = Instant::now();
-            }
-        });
+        for folder in folders {
+            walk_find(folder, &self.query, self.hidden, &self.cancel, |batch| {
+                let Ok(mut hits) = hits.lock() else { return };
+                hits.0.extend(batch);
+                if hits.1.elapsed() > Duration::from_millis(150) {
+                    self.report(best(&mut hits.0), false);
+                    hits.1 = Instant::now();
+                }
+            });
+        }
         if let Ok(mut hits) = hits.into_inner() {
             self.report(best(&mut hits.0), true);
         }
     }
 
     fn run(self) {
+        // Size, date and contents aren't in the index.
+        if self.query.needs_disk() {
+            return match self.scope.clone() {
+                Some(folder) => self.search_disk(&[folder]),
+                None => self.search_disk(&self.roots.clone()),
+            };
+        }
         if let Some(index) = self.index() {
             return self.search_index(&index);
         }
         if let Some(folder) = self.scope.clone() {
-            return self.search_disk(&folder);
+            return self.search_disk(&[folder]);
         }
         while self.shared.building.load(Ordering::SeqCst) && self.index().is_none() {
             if self.stale() {
@@ -338,7 +349,8 @@ impl Files {
     /// The folder a search looks in; `None` for the whole PC.
     fn scope(&self) -> Option<PathBuf> {
         let folder = matches!(self.dir.to_str(), Some(d) if !d.starts_with("::"));
-        (folder && !self.searcher.everywhere).then(|| self.dir.clone())
+        // A zip isn't on disk as a folder, so searching there means everywhere.
+        (folder && self.zip.is_none() && !self.searcher.everywhere).then(|| self.dir.clone())
     }
 
     /// Call after the search text or scope changes.

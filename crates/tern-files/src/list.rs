@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align2, CornerRadius, Pos2, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2,
     scroll_area::ScrollSource, vec2,
 };
-use tern_core::{Entry, SortBy, human_size};
+use tern_core::{Cloud, Entry, SortBy, human_size};
 use tern_ui::{Palette, icon, palette};
 use tern_win::dnd::Zone;
 
@@ -26,26 +26,36 @@ struct Columns {
     name: (f32, f32),
     modified: Option<(f32, f32)>,
     kind: Option<(f32, f32)>,
-    size_right: f32,
+    size_right: Option<f32>,
 }
 
-/// `wide` gives the third column room for a folder path.
-fn columns(rect: Rect, wide: bool) -> Columns {
-    let size_right = rect.right() - 16.0;
-    let mut edge = size_right - 90.0;
+/// The user's column choices. `wide` gives the third column room for a path.
+#[derive(Clone, Copy)]
+struct Layout {
+    show: [bool; 3],
+    widths: (f32, f32),
+    wide: bool,
+}
+
+fn columns(rect: Rect, layout: Layout) -> Columns {
+    let [show_modified, show_kind, show_size] = layout.show;
+    let right = rect.right() - 16.0;
+    let size_right = show_size.then_some(right);
+    let mut edge = if show_size { right - 90.0 } else { right };
+    // Columns that would squeeze the name away are dropped.
     let mut take = |wanted: bool, width: f32| {
-        wanted.then(|| {
+        (wanted && edge - width - rect.left() > 220.0).then(|| {
             edge -= width;
             (edge, width - 12.0)
         })
     };
-    let third = if wide {
+    let third = if layout.wide {
         (rect.width() * 0.34).max(160.0)
     } else {
-        110.0
+        layout.widths.1
     };
-    let kind = take(rect.width() > if wide { 520.0 } else { 620.0 }, third);
-    let modified = take(rect.width() > if wide { 720.0 } else { 420.0 }, 150.0);
+    let kind = take(show_kind || layout.wide, third);
+    let modified = take(show_modified, layout.widths.0);
     let start = rect.left() + 40.0;
     Columns {
         name: (start, edge - start - 12.0),
@@ -153,16 +163,26 @@ impl Files {
         }
     }
 
+    fn layout(&self) -> Layout {
+        Layout {
+            show: self.settings.columns,
+            widths: (self.settings.widths.0 as f32, self.settings.widths.1 as f32),
+            wide: matches!(self.page(), Page::Search | Page::Bin),
+        }
+    }
+
     fn header(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let size = vec2(ui.available_width(), 28.0);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let cols = columns(rect, self.page() == Page::Search);
+        let (rect, whole) = ui.allocate_exact_size(size, Sense::click());
+        let cols = columns(rect, self.layout());
         let y = rect.center().y;
+        let page = self.page();
         let mut clicked = None;
+        let mut menu = whole.secondary_clicked();
         let mut title = |ui: &mut Ui, label: &str, left: f32, width: f32, by: Option<SortBy>| {
             let area = Rect::from_min_size(pos2(left - 8.0, rect.top()), vec2(width, 26.0));
-            let sorted = by == Some(self.sort_by);
+            let sorted = by.is_some() && by == Some(self.sort_by);
             let color = if sorted { p.text } else { p.muted };
             if let Some(by) = by {
                 let response = ui.interact(area, ui.scope_id().with(label), Sense::click());
@@ -171,6 +191,7 @@ impl Files {
                 if response.clicked() {
                     clicked = Some(by);
                 }
+                menu |= response.secondary_clicked();
             }
             text(ui, pos2(left, y), width, label, 12.0, color);
             if sorted {
@@ -185,19 +206,49 @@ impl Files {
         };
         title(ui, "Name", cols.name.0, 90.0, Some(SortBy::Name));
         if let Some((x, w)) = cols.modified {
-            title(ui, "Modified", x, w, Some(SortBy::Modified));
+            let label = if page == Page::Bin {
+                "Deleted"
+            } else {
+                "Modified"
+            };
+            title(ui, label, x, w, Some(SortBy::Modified));
         }
         if let Some((x, w)) = cols.kind {
-            let label = if self.page() == Page::Search {
-                "Folder"
-            } else {
-                "Type"
+            let label = match page {
+                Page::Search => "Folder",
+                Page::Bin => "Was in",
+                _ => "Type",
             };
             title(ui, label, x, w, None);
         }
-        title(ui, "Size", cols.size_right - 40.0, 56.0, Some(SortBy::Size));
+        if let Some(right) = cols.size_right {
+            title(ui, "Size", right - 40.0, 56.0, Some(SortBy::Size));
+        }
         ui.painter()
             .hline(rect.x_range(), rect.bottom(), (1.0, p.line));
+        // Drag the left edge of a column to change its width.
+        let mut widths = self.settings.widths;
+        for (n, column) in [cols.modified, cols.kind].into_iter().enumerate() {
+            let Some((x, _)) = column else { continue };
+            if n == 1 && matches!(page, Page::Search | Page::Bin) {
+                continue;
+            }
+            let grip = Rect::from_center_size(pos2(x - 8.0, y), vec2(10.0, rect.height()));
+            let drag = ui.interact(grip, ui.scope_id().with(("grip", n)), Sense::drag());
+            if drag.hovered() || drag.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                ui.painter().vline(x - 8.0, grip.y_range(), (1.0, p.accent));
+            }
+            let slot = if n == 0 { &mut widths.0 } else { &mut widths.1 };
+            *slot = (*slot as f32 - drag.drag_delta().x).clamp(60.0, 500.0) as u32;
+            if drag.drag_stopped() {
+                self.save_settings();
+            }
+        }
+        self.settings.widths = widths;
+        if menu {
+            self.open_popup(ui, context::Kind::Columns);
+        }
         if let Some(by) = clicked {
             self.ascending = self.sort_by != by || !self.ascending;
             self.sort_by = by;
@@ -238,9 +289,14 @@ impl Files {
     }
 
     pub fn folder_page(&mut self, ui: &mut Ui) {
-        self.header(ui);
-        self.background(ui);
-        self.rows(ui);
+        if self.settings.view == 0 {
+            self.header(ui);
+            self.background(ui);
+            self.rows(ui);
+        } else {
+            self.background(ui);
+            self.grid(ui, crate::grid::view_shape(self.settings.view));
+        }
     }
 
     /// Handles what a click or drag on an item means, in the list and the gallery.
@@ -256,6 +312,13 @@ impl Files {
         if response.clicked() {
             let m = ui.input(|i| i.modifiers);
             self.selection.click(&self.shown, index, m.command, m.shift);
+        }
+        // A right-button drag takes the file too, and asks what to do on release.
+        if response.drag_started_by(egui::PointerButton::Secondary) {
+            if !selected {
+                self.selection.only(index);
+            }
+            self.begin_drag();
         }
         if response.drag_started_by(egui::PointerButton::Primary) {
             if selected || on_name {
@@ -300,7 +363,9 @@ impl Files {
                 self.shown.iter().position(|&i| i == lead)
             })
             .flatten();
-        let searching = self.page() == Page::Search;
+        let searching = matches!(self.page(), Page::Search | Page::Bin);
+        let layout = self.layout();
+        let zipped = self.page() == Page::Zip;
         let height = [26.0, 32.0, 40.0][self.settings.density];
         let stripes = self.settings.stripes;
         let mut opened = None;
@@ -325,8 +390,17 @@ impl Files {
                     let entry = &self.entries[index];
                     let path = self.dir.join(&entry.name);
                     let (is_dir, modified) = (entry.is_dir, entry.modified);
-                    let picture = self.file_icon(ui, &path, is_dir, modified, 20.0);
+                    // Thumbnails of online-only files would download them.
+                    let picture = if zipped {
+                        None
+                    } else if entry.cloud == Cloud::Online {
+                        self.picture(&path, None, 20, true)
+                    } else {
+                        self.file_icon(ui, &path, is_dir, modified, 20.0)
+                    };
                     let entry = &self.entries[index];
+                    let shown_name = self.label(entry).to_owned();
+                    let from = self.labels.get(&entry.name).map(|l| l.from.clone());
                     let selected = self.selection.contains(index);
                     let faded = entry.hidden || self.cut.contains(&path);
                     let renaming = self.renaming.as_mut().filter(|r| r.index == index);
@@ -336,6 +410,9 @@ impl Files {
                         named: renaming.is_none(),
                         searching,
                         picture,
+                        layout,
+                        name: shown_name,
+                        from,
                     };
                     if stripes && n % 2 == 1 {
                         let fill = p.hover.gamma_multiply(0.45);
@@ -343,7 +420,8 @@ impl Files {
                     }
                     let name_end = row(ui, rect, &response, entry, look, p);
                     if let Some(renaming) = renaming {
-                        rename_done = rename_box(ui, rect, renaming, entry.is_dir);
+                        rename_done =
+                            rename_box(ui, name_area(rect, layout), renaming, entry.is_dir);
                     }
                     if entry.is_dir {
                         self.zones.push(Zone {
@@ -383,15 +461,22 @@ struct Look {
     searching: bool,
     /// The real icon, once Windows has supplied it.
     picture: Option<egui::TextureHandle>,
+    layout: Layout,
+    name: String,
+    /// Where a recycled item was.
+    from: Option<std::path::PathBuf>,
+}
+
+fn name_area(row: Rect, layout: Layout) -> Rect {
+    let cols = columns(row, layout);
+    Rect::from_min_size(
+        pos2(cols.name.0 - 6.0, row.top() + 2.0),
+        vec2(cols.name.1 + 6.0, row.height() - 4.0),
+    )
 }
 
 /// `Some(true)` to apply the new name, `Some(false)` to drop it.
-fn rename_box(ui: &mut Ui, rect: Rect, renaming: &mut Renaming, folder: bool) -> Option<bool> {
-    let cols = columns(rect, false);
-    let area = Rect::from_min_size(
-        pos2(cols.name.0 - 6.0, rect.top() + 3.0),
-        vec2(cols.name.1 + 6.0, rect.height() - 6.0),
-    );
+pub fn rename_box(ui: &mut Ui, area: Rect, renaming: &mut Renaming, folder: bool) -> Option<bool> {
     let id = ui.scope_id().with("rename");
     let edit = egui::TextEdit::singleline(&mut renaming.text)
         .id(id)
@@ -425,9 +510,9 @@ pub fn file_name(name: &str) -> &str {
 /// Draws one row and returns where the name text ends.
 fn row(ui: &Ui, rect: Rect, response: &Response, entry: &Entry, look: Look, p: Palette) -> f32 {
     highlight(ui, rect.shrink2(vec2(0.0, 1.0)), response, look.selected, p);
-    let name = file_name(&entry.name);
+    let name = look.name.as_str();
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, look.selected, name));
-    let cols = columns(rect, look.searching);
+    let cols = columns(rect, look.layout);
     let y = rect.center().y;
     let fade = if look.faded { 0.55 } else { 1.0 };
     let at = pos2(rect.left() + 20.0, y);
@@ -441,21 +526,29 @@ fn row(ui: &Ui, rect: Rect, response: &Response, entry: &Entry, look: Look, p: P
     if look.named {
         let color = p.text.gamma_multiply(fade);
         name_end += text(ui, pos2(cols.name.0, y), cols.name.1, name, 14.0, color) + 8.0;
+        let mark = match entry.cloud {
+            Cloud::Online => Some(icon::CLOUD),
+            Cloud::Kept => Some(icon::KEPT),
+            Cloud::Local => None,
+        };
+        if let Some(mark) = mark {
+            glyph(ui, pos2(name_end + 4.0, y), mark, 11.0, p.muted);
+        }
     }
     if let (Some((x, w)), Some(time)) = (cols.modified, entry.modified) {
-        let local: chrono::DateTime<chrono::Local> = time.into();
-        let value = local.format("%d %b %Y, %H:%M").to_string();
+        let value = tern_win::locale::date_time(time);
         text(ui, pos2(x, y), w, &value, 13.0, p.muted);
     }
     if let Some((x, w)) = cols.kind {
-        let value = match std::path::Path::new(&entry.name).parent() {
-            Some(folder) if look.searching => folder.display().to_string(),
+        let value = match (&look.from, std::path::Path::new(&entry.name).parent()) {
+            (Some(from), _) => from.display().to_string(),
+            (None, Some(folder)) if look.searching => folder.display().to_string(),
             _ => entry.type_label(),
         };
         text(ui, pos2(x, y), w, &value, 13.0, p.muted);
     }
-    if !entry.is_dir {
-        let at = pos2(cols.size_right, y);
+    if let (false, Some(right)) = (entry.is_dir, cols.size_right) {
+        let at = pos2(right, y);
         let value = human_size(entry.size);
         ui.painter()
             .text(at, Align2::RIGHT_CENTER, value, font(13.0), p.muted);

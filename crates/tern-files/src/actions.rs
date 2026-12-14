@@ -10,7 +10,8 @@ use tern_win::menu::Chosen;
 use tern_win::ops::{self, Change, Op, Report};
 use tern_win::{clipboard, shell};
 
-use crate::{Files, Renaming};
+use crate::context::{Kind, Popup};
+use crate::{Files, Page, Renaming};
 
 /// Why an operation ran, which decides what it does to the history.
 pub enum Why {
@@ -18,6 +19,8 @@ pub enum Why {
     /// Carries the operation being reversed, so it can be redone.
     Undo(Op),
     Redo,
+    /// Leaves the history alone.
+    Quiet,
 }
 
 /// A finished background job.
@@ -97,7 +100,7 @@ impl Files {
     }
 
     /// Runs on its own thread so the window stays usable during a long copy.
-    fn run(&mut self, op: Op, why: Why, ctx: &egui::Context) {
+    pub fn run(&mut self, op: Op, why: Why, ctx: &egui::Context) {
         let (tx, ctx) = (self.jobs.0.clone(), ctx.clone());
         let (owner, quiet) = (self.owner, self.quiet);
         let fast = (self.settings.fast_copy
@@ -146,7 +149,15 @@ impl Files {
     }
 
     pub fn copy(&mut self, cut: bool) {
-        let paths = self.selected_paths();
+        // From a zip, the files are taken out first and only ever copied.
+        let (paths, cut) = match self.page() {
+            Page::Zip => (self.extract_selection(), false),
+            Page::Bin => {
+                self.message = Some("Restore it first".into());
+                return;
+            }
+            _ => (self.selected_paths(), cut),
+        };
         if paths.is_empty() {
             return;
         }
@@ -191,8 +202,17 @@ impl Files {
             .map(|mut b| std::mem::take(&mut b.dropped))
             .unwrap_or_default();
         for drop in dropped {
-            let (items, into) = (drop.items, drop.into);
+            let (items, into) = (drop.items.clone(), drop.into.clone());
             if items.is_empty() {
+                continue;
+            }
+            if drop.ask {
+                self.asking = Some(tern_win::dnd::Dropped {
+                    items,
+                    into,
+                    ..drop
+                });
+                self.popup = self.drop_point.map(|at| Popup::at(at, Kind::Dropped));
                 continue;
             }
             let op = if drop.copy {
@@ -206,11 +226,23 @@ impl Files {
 
     /// Hands the selection to Windows' drag and drop.
     pub fn begin_drag(&mut self) {
-        self.dragged = self.selected_paths();
+        self.dragged = match self.page() {
+            Page::Zip => self.extract_selection(),
+            Page::Bin => Vec::new(),
+            _ => self.selected_paths(),
+        };
         tern_win::dnd::start(self.owner, self.dragged.clone());
     }
 
     pub fn delete(&mut self, permanent: bool, ctx: &egui::Context) {
+        match self.page() {
+            Page::Zip => {
+                self.message = Some("Files inside a zip can't be deleted".into());
+                return;
+            }
+            Page::Bin => return self.purge_selection(ctx),
+            _ => {}
+        }
         let items = self.selected_paths();
         if !items.is_empty() {
             self.run(Op::Delete { items, permanent }, Why::User, ctx);
@@ -285,7 +317,7 @@ impl Files {
         self.run(op, Why::User, ctx);
     }
 
-    fn task(
+    pub fn task(
         &mut self,
         made: String,
         ctx: &egui::Context,
@@ -402,6 +434,7 @@ impl Files {
     }
 
     fn finish_op(&mut self, op: Op, why: Why, report: Report, ctx: &egui::Context) {
+        self.drives_stale = true;
         if report.finished && matches!(op, Op::Move { .. }) && !self.cut.is_empty() {
             self.cut.clear();
             // Only a courtesy; a stale cut list just fails to paste.
@@ -419,6 +452,7 @@ impl Files {
                     self.history.redo.clear();
                 }
             }
+            Why::Quiet => {}
             Why::Redo => {
                 if reversible {
                     self.history.undo.push((op, report.changes));
@@ -451,6 +485,7 @@ impl Files {
                 }
                 Done::Task { result, made } => {
                     self.busy -= 1;
+                    self.drives_stale = true;
                     match result {
                         Ok(()) => {
                             self.select_after = vec![made];

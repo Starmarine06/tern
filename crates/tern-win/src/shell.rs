@@ -14,7 +14,10 @@ use windows::Win32::UI::Shell::{
     IShellLinkW, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SHOP_FILEPATH, SHObjectProperties,
     SHOpenWithDialog, ShellLink,
 };
-use windows::Win32::UI::Shell::{SHGetPathFromIDListW, SHParseDisplayName};
+use windows::Win32::UI::Shell::{
+    SHEmptyRecycleBinW, SHGetPathFromIDListW, SHParseDisplayName, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW,
 };
@@ -54,6 +57,77 @@ pub fn confirm(owner: isize, question: &str) -> bool {
             w!("Tern"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         ) == IDYES
+    }
+}
+
+/// Empties every Recycle Bin, after Windows has asked.
+pub fn empty_bin(owner: isize) {
+    // SAFETY: no path means all drives. Cancelling reports an error, which is fine.
+    let _ = unsafe { SHEmptyRecycleBinW(window(owner), PCWSTR::null(), 0) };
+}
+
+/// Makes "name - Shortcut.lnk" in `into` pointing at `target`.
+pub fn shortcut(target: &Path, into: &Path) -> Result<()> {
+    let name = target
+        .file_name()
+        .unwrap_or(target.as_os_str())
+        .to_string_lossy();
+    let link = std::iter::once(into.join(format!("{name} - Shortcut.lnk")))
+        .chain((2..).map(|n| into.join(format!("{name} - Shortcut ({n}).lnk"))))
+        .find(|p| !p.exists())
+        .expect("the numbers never run out");
+    let (target, link) = (wide(target), wide(&link));
+    // SAFETY: COM is initialised here; both strings outlive the calls.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let made: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL)?;
+        made.SetPath(PCWSTR(target.as_ptr()))?;
+        made.cast::<IPersistFile>()?
+            .Save(PCWSTR(link.as_ptr()), true)
+    }
+}
+
+/// Splits a typed line into what to start and its arguments.
+pub fn split_command(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix('"') {
+        let (program, args) = rest.split_once('"').unwrap_or((rest, ""));
+        return (program, args.trim_start());
+    }
+    // A path with spaces that exists is one thing, not a program and arguments.
+    if Path::new(line).exists() {
+        return (line, "");
+    }
+    let (program, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    (program, args.trim_start())
+}
+
+/// Starts a program, document or link with `folder` as the working directory,
+/// finding programs the way the Run box does.
+pub fn run(owner: isize, line: &str, folder: Option<&Path>) -> Result<()> {
+    let (program, args) = split_command(line);
+    let program = wide(Path::new(program));
+    let args = wide(Path::new(args));
+    let folder = folder.map(wide);
+    let folder = folder
+        .as_ref()
+        .map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr()));
+    // SAFETY: every string is null terminated and outlives the call.
+    let code = unsafe {
+        ShellExecuteW(
+            window(owner),
+            PCWSTR::null(),
+            PCWSTR(program.as_ptr()),
+            PCWSTR(args.as_ptr()),
+            folder,
+            SW_SHOWNORMAL,
+        )
+    };
+    // Anything above 32 means it started.
+    if code.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(windows::core::Error::from_thread())
     }
 }
 
@@ -236,6 +310,20 @@ mod tests {
         });
         fs::remove_file(file).unwrap();
         fs::remove_file(link).unwrap();
+    }
+
+    #[test]
+    fn splits_a_command_from_its_arguments() {
+        assert_eq!(split_command("cmd /c dir"), ("cmd", "/c dir"));
+        assert_eq!(split_command("  notepad  "), ("notepad", ""));
+        assert_eq!(
+            split_command("\"C:\\a b\\x.exe\" -v"),
+            ("C:\\a b\\x.exe", "-v")
+        );
+        assert_eq!(
+            split_command("ms-settings:display"),
+            ("ms-settings:display", "")
+        );
     }
 
     #[test]

@@ -14,7 +14,9 @@ use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
     IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium,
 };
-use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{
+    MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS,
+};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, DefSubclassProc, HDROP, IShellItemArray, SHCreateShellItemArrayFromIDLists,
     SHDoDragDrop, SHParseDisplayName, SetWindowSubclass,
@@ -40,6 +42,8 @@ pub struct Dropped {
     pub items: Vec<PathBuf>,
     pub into: PathBuf,
     pub copy: bool,
+    /// Dragged with the right button, so ask what to do.
+    pub ask: bool,
 }
 
 /// Shared between the window and the drop target.
@@ -102,6 +106,7 @@ struct Target {
     window: isize,
     board: Shared,
     dragged: Mutex<Vec<PathBuf>>,
+    right: std::sync::atomic::AtomicBool,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -139,6 +144,11 @@ impl Target_Impl {
     }
 
     fn hover(&self, keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) {
+        // The button is no longer down by the time it is dropped, so note it now.
+        self.right.store(
+            keys.0 & MK_RBUTTON.0 != 0,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let aim = self.aim(keys, point);
         let answer = match &aim {
             Some((_, true)) => DROPEFFECT_COPY,
@@ -217,6 +227,7 @@ impl IDropTarget_Impl for Target_Impl {
                 items: self.dragged(),
                 into: zone.folder,
                 copy,
+                ask: self.right.load(std::sync::atomic::Ordering::Relaxed),
             });
         }
         self.end();
@@ -304,6 +315,7 @@ pub fn register(
         window,
         board,
         dragged: Mutex::default(),
+        right: Default::default(),
         wake: Box::new(wake),
     }
     .into();

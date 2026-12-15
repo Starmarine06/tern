@@ -10,6 +10,7 @@ mod icons;
 mod input;
 mod list;
 mod pages;
+mod peek;
 mod places;
 mod preview;
 mod reveal;
@@ -163,6 +164,8 @@ struct Files {
     thumbs: thumbs::Thumbs,
     pictures: HashMap<thumbs::Key, Picture>,
     text_preview: preview::Text,
+    /// The quick look, while it is open.
+    peek: Option<peek::Peek>,
     /// The archive and folder within it, when looking inside a zip.
     zip: Option<(PathBuf, String)>,
     /// Real names for Recycle Bin entries.
@@ -263,6 +266,7 @@ impl Files {
             thumbs: thumbs::Thumbs::new(move || wake.request_repaint()),
             pictures: HashMap::new(),
             text_preview: preview::Text::default(),
+            peek: None,
             zip: None,
             labels: HashMap::new(),
             columns_across: 1,
@@ -846,6 +850,7 @@ impl Files {
             if self.settle_frame == 0 {
                 tern_win::chrome::refresh(self.owner);
                 tern_win::chrome::fit(self.owner);
+                tern_win::hotkey::take_focus(self.owner);
             }
             ctx.request_repaint();
         }
@@ -868,6 +873,17 @@ impl Files {
             .show_separator_line(false)
             .frame(title)
             .show(ui, |ui| self.tab_strip(ui));
+        // The quick look takes the whole window below the tabs.
+        if self.peek.is_some() {
+            egui::CentralPanel::default_margins()
+                .frame(bar(p.window, 14, 10))
+                .show(ui, |ui| self.peek_page(ui));
+            self.dialogs(&ctx);
+            self.sync_previews(&ctx);
+            self.announce();
+            self.remember_window(&ctx);
+            return;
+        }
         egui::Panel::top("toolbar")
             .show_separator_line(false)
             .frame(bar(p.surface, 8, 8))
@@ -948,6 +964,9 @@ fn main() -> eframe::Result {
         let done = match arg.as_str() {
             "--make-default" => Some(tern_win::defaults::enable().map(drop)),
             "--restore-explorer" => Some(tern_win::defaults::disable()),
+            // The sign-in task can outlive a restore done from the .reg file
+            // alone, so the listener only runs while Tern owns Win+E.
+            "--hotkey" if !tern_win::defaults::Takeover::default().is_on() => Some(Ok(())),
             "--hotkey" => Some(
                 std::env::current_exe()
                     .and_then(|exe| tern_win::hotkey::listen(exe).map_err(std::io::Error::other)),

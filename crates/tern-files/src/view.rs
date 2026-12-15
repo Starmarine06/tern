@@ -469,7 +469,7 @@ impl Files {
             .collect();
         if !chosen.is_empty() {
             match chosen.as_slice() {
-                [one] => line.push_str(&format!("   ·   {}", one.name)),
+                [one] => line.push_str(&format!("   ·   {}", self.label(one))),
                 many => line.push_str(&format!("   ·   {} selected", many.len())),
             }
             if chosen.iter().all(|e| !e.is_dir) {

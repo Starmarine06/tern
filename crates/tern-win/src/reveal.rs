@@ -421,7 +421,10 @@ impl Entry {
             cookie,
             shown,
         };
-        entry.showing(folder)?;
+        // Windows refuses to be told of a page that has no folder, such as Home.
+        if folder.is_some() {
+            entry.showing(folder)?;
+        }
         Ok(entry)
     }
 

@@ -11,7 +11,8 @@ use crate::settings::Settings;
 use crate::{Files, GALLERY, HOME, Page, SETTINGS};
 
 fn settle(harness: &mut Harness<'_, (bool, Files)>) {
-    for _ in 0..200 {
+    // The Recycle Bin can take seconds to list when it holds a lot.
+    for _ in 0..2000 {
         harness.step();
         if harness.state().1.loading.is_none() {
             harness.step();
@@ -110,6 +111,38 @@ fn wait_for(harness: &mut Harness<'_, (bool, Files)>, done: impl Fn(&Files) -> b
         "the change never showed up: {:?}",
         harness.state().1.message
     );
+}
+
+#[test]
+fn space_opens_the_quick_look_and_arrows_move_through_it() {
+    let root = std::env::temp_dir().join(format!("tern-ui-peek-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), "one\ntwo").unwrap();
+    fs::write(root.join("b.lnk"), "x").unwrap();
+    let mut harness = open_in(&root);
+
+    harness.key_press(Key::ArrowDown);
+    harness.step();
+    let first = harness.state().1.selection.lead();
+    harness.event(egui::Event::Text(" ".into()));
+    harness.step();
+    assert!(harness.state().1.peek.is_some());
+    // The text is read on another thread.
+    wait_for(&mut harness, |f| f.peek.is_some());
+    harness.get_by_label("Close");
+
+    harness.key_press(Key::ArrowRight);
+    harness.step();
+    harness.step();
+    assert_ne!(harness.state().1.selection.lead(), first);
+    // A shortcut is named without its ending.
+    harness.get_by_label("b");
+
+    harness.key_press(Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(harness.state().1.peek.is_none());
+    fs::remove_dir_all(&root).unwrap();
 }
 
 fn names(files: &Files) -> Vec<&str> {

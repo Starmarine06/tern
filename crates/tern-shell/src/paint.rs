@@ -277,6 +277,12 @@ impl Canvas {
         }
     }
 
+    /// One line starting at the left of `area`, centred top to bottom.
+    pub fn words(&self, area: Area, value: &str, face: &str, size: i32, color: u32) {
+        let wide = self.measure(value, face, size).min(area.w);
+        self.text(Area { w: wide, ..area }, value, face, size, color);
+    }
+
     /// How wide a line of text comes out.
     pub fn measure(&self, value: &str, face: &str, size: i32) -> i32 {
         let text = wide(value);

@@ -84,6 +84,8 @@ impl Entry {
     pub fn type_label(&self) -> String {
         match (self.is_dir, self.extension()) {
             (true, _) => "Folder".into(),
+            (false, Some(ext)) if ext.eq_ignore_ascii_case("lnk") => "Shortcut".into(),
+            (false, Some(ext)) if ext.eq_ignore_ascii_case("url") => "Internet shortcut".into(),
             (false, Some(ext)) => format!("{} file", ext.to_uppercase()),
             (false, None) => "File".into(),
         }

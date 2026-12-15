@@ -192,23 +192,43 @@ pub fn pins() -> Vec<Pin> {
     links
         .into_iter()
         .map(|(_, link)| {
-            let path = wide(&link);
-            // SAFETY: the path is null terminated.
-            let store: Option<IPropertyStore> = unsafe {
-                SHGetPropertyStoreFromParsingName(PCWSTR(path.as_ptr()), None, GPS_DEFAULT).ok()
-            };
-            Pin {
-                name: link
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                id: store.as_ref().and_then(app_id),
-                target: crate::shell::target_of(&link).unwrap_or_default(),
-                link,
-            }
+            let name = link.file_stem().unwrap_or_default();
+            pin(&link, name.to_string_lossy().into_owned())
         })
         .collect()
+}
+
+/// A Store app is named to the shell by its identity, not by a file.
+const STORE_APP: &str = "shell:AppsFolder\\";
+
+/// Describes something to pin: a shortcut, program, folder, file or Store app.
+pub fn pin(link: &Path, name: String) -> Pin {
+    let text = link.to_string_lossy();
+    if let Some(id) = text.strip_prefix(STORE_APP) {
+        return Pin {
+            name,
+            link: link.to_path_buf(),
+            id: Some(id.to_owned()),
+            target: PathBuf::new(),
+        };
+    }
+    let path = wide(link);
+    // SAFETY: the path is null terminated.
+    let store: Option<IPropertyStore> =
+        unsafe { SHGetPropertyStoreFromParsingName(PCWSTR(path.as_ptr()), None, GPS_DEFAULT).ok() };
+    let shortcut = link
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("lnk"));
+    Pin {
+        name,
+        link: link.to_path_buf(),
+        id: store.as_ref().and_then(app_id),
+        target: if shortcut {
+            crate::shell::target_of(link).unwrap_or_default()
+        } else {
+            link.to_path_buf()
+        },
+    }
 }
 
 pub fn foreground() -> isize {

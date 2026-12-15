@@ -216,9 +216,18 @@ fn replace(source: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Puts Tern in the Start menu, which is also where search looks.
+fn add_to_start(exe: &Path) -> std::io::Result<()> {
+    let appdata =
+        std::env::var_os("APPDATA").ok_or_else(|| std::io::Error::other("APPDATA is not set"))?;
+    let link = PathBuf::from(appdata).join("Microsoft\\Windows\\Start Menu\\Programs\\Tern.lnk");
+    crate::shell::link_to(exe, &link).map_err(std::io::Error::other)
+}
+
 /// Installs, writes the restore file, then switches over.
 pub fn enable() -> std::io::Result<PathBuf> {
     let exe = install()?;
+    add_to_start(&exe)?;
     let takeover = Takeover::default();
     let restore = local("Tern\\restore-explorer.reg")?;
     if let Some(folder) = restore.parent() {
@@ -228,7 +237,12 @@ pub fn enable() -> std::io::Result<PathBuf> {
     takeover.turn_on(&exe)?;
     // Explorer keeps Win+E for itself whatever the registry says, so a small
     // listener takes it. It starts now and at each sign-in.
-    set(RUN, LISTENER, &format!("\"{}\" --hotkey", exe.display()))?;
+    // A sign-in task rather than a Run value: the Run key starts programs about
+    // 30 s apart, so Win+E would open Explorer for minutes after boot.
+    match crate::logon::create(LISTENER, &exe, "--hotkey") {
+        Ok(()) => delete_run_value()?,
+        Err(_) => set(RUN, LISTENER, &format!("\"{}\" --hotkey", exe.display()))?,
+    }
     std::process::Command::new(&exe).arg("--hotkey").spawn()?;
     Ok(restore)
 }
@@ -236,6 +250,12 @@ pub fn enable() -> std::io::Result<PathBuf> {
 /// Gives folders and Win+E back to Explorer.
 pub fn disable() -> std::io::Result<()> {
     crate::hotkey::stop();
+    crate::logon::delete(LISTENER);
+    delete_run_value()?;
+    Takeover::default().turn_off()
+}
+
+fn delete_run_value() -> std::io::Result<()> {
     let (run, name) = (w(RUN), w(LISTENER));
     // SAFETY: null terminated strings under the current user's hive.
     check(unsafe {
@@ -244,8 +264,7 @@ pub fn disable() -> std::io::Result<()> {
             PCWSTR(run.as_ptr()),
             PCWSTR(name.as_ptr()),
         )
-    })?;
-    Takeover::default().turn_off()
+    })
 }
 
 #[cfg(test)]

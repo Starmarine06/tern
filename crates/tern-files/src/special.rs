@@ -85,13 +85,30 @@ fn holding() -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// The end of a shortcut's name, which Explorer never shows. Empty otherwise.
+pub fn hidden_ending(name: &str) -> &str {
+    let at = name.len().saturating_sub(4);
+    match name.get(at..) {
+        Some(end)
+            if at > 0 && (end.eq_ignore_ascii_case(".lnk") || end.eq_ignore_ascii_case(".url")) =>
+        {
+            end
+        }
+        _ => "",
+    }
+}
+
 impl Files {
     /// The name to show for an entry.
     pub fn label<'a>(&'a self, entry: &'a Entry) -> &'a str {
-        match self.labels.get(&entry.name) {
+        let name = match self.labels.get(&entry.name) {
             Some(label) => &label.name,
             None => crate::list::file_name(&entry.name),
+        };
+        if entry.is_dir {
+            return name;
         }
+        &name[..name.len() - hidden_ending(name).len()]
     }
 
     /// The selection, extracted from the zip so other things can use it.
@@ -320,5 +337,19 @@ fn drop_record(data: &Path) {
     {
         // Harmless if it is already gone.
         let _ = std::fs::remove_file(data.with_file_name(format!("$I{rest}")));
+    }
+}
+
+#[cfg(test)]
+mod shortcut_names {
+    use super::hidden_ending;
+
+    #[test]
+    fn only_shortcut_endings_are_hidden() {
+        assert_eq!(hidden_ending("Edge.LNK"), ".LNK");
+        assert_eq!(hidden_ending("site.url"), ".url");
+        for name in ["notes.txt", ".lnk", "lnk", "é.é", "a.lnk.txt"] {
+            assert_eq!(hidden_ending(name), "", "{name}");
+        }
     }
 }

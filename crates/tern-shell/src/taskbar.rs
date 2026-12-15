@@ -5,12 +5,17 @@ use std::io;
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows_sys::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, GetForegroundWindow, GetShellWindow, IsWindowVisible, SW_HIDE, SW_SHOWNA,
+    SetForegroundWindow, ShowWindow,
 };
+
+/// A key code no keyboard has.
+const SILENT_KEY: u16 = 0xE8;
 
 /// The main taskbar, then the one on every other monitor.
 const CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
@@ -97,6 +102,10 @@ pub fn keep_hidden() -> usize {
     for window in windows() {
         // SAFETY: a stale handle makes these calls fail harmlessly.
         unsafe {
+            // Hidden isn't enough: Tab from the desktop would still go into it.
+            if IsWindowEnabled(window) != 0 {
+                EnableWindow(window, 0);
+            }
             if IsWindowVisible(window) != 0 {
                 ShowWindow(window, SW_HIDE);
                 reshown += 1;
@@ -106,12 +115,30 @@ pub fn keep_hidden() -> usize {
     reshown
 }
 
+/// Tab from the desktop, Win+T and Win+B still give the focus to the unseen
+/// taskbar, where it would be stuck. This hands it back to the desktop.
+pub fn pass_focus_on(ours: HWND) {
+    // SAFETY: takes nothing, and a stale handle makes the calls fail harmlessly.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front != ours && windows().contains(&front) {
+            // Windows only lets whoever sent the last input move the focus,
+            // so send a key that does nothing first.
+            crate::dock::send(&[(SILENT_KEY, true), (SILENT_KEY, false)]);
+            SetForegroundWindow(GetShellWindow());
+        }
+    }
+}
+
 /// Puts back what `hide` changed. Safe to call when nothing was hidden.
 pub fn restore() -> io::Result<()> {
     let path = saved_path()?;
     for window in windows() {
-        // SAFETY: a stale handle makes this call fail harmlessly.
-        unsafe { ShowWindow(window, SW_SHOWNA) };
+        // SAFETY: a stale handle makes these calls fail harmlessly.
+        unsafe {
+            EnableWindow(window, 1);
+            ShowWindow(window, SW_SHOWNA);
+        }
     }
     if let Some(state) = read(&path) {
         appbar(ABM_SETSTATE, state);

@@ -48,6 +48,9 @@ impl Files {
         if self.dialog.is_some() {
             return;
         }
+        if self.peek.is_some() {
+            return self.peek_keys(ctx);
+        }
         let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let (events, modifiers, mouse_back, mouse_forward) = ctx.input(|i| {
             (
@@ -126,6 +129,14 @@ impl Files {
                     pressed: false,
                     ..
                 } if held.command || modifiers_before.command => self.paste(ctx),
+                // Space looks at the file, unless it is part of a name being typed.
+                Event::Text(text)
+                    if text == " "
+                        && (self.typed.0.is_empty()
+                            || self.typed.1.elapsed() > Duration::from_millis(900)) =>
+                {
+                    self.toggle_peek()
+                }
                 Event::Text(text) if !held.command && !held.alt => self.jump_to(text),
                 _ => {}
             }

@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent,
@@ -17,9 +17,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_E, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, KBDLLHOOKSTRUCT, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
-    PeekMessageW, QS_ALLINPUT, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    AllowSetForegroundWindow, CallNextHookEx, DispatchMessageW, KBDLLHOOKSTRUCT, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetForegroundWindow,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -76,7 +77,11 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     std::thread::spawn(|| {
                         if let Some(exe) = EXE.get() {
                             // There is nowhere to report this from a hook.
-                            let _ = Command::new(exe).spawn();
+                            if let Ok(child) = Command::new(exe).spawn() {
+                                // Or the window opens behind the one in front.
+                                // SAFETY: names the process just started.
+                                let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+                            }
                         }
                     });
                 }
@@ -89,6 +94,18 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     }
     // SAFETY: passes the event on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Brings a window that has just opened to the front. Windows only lets the
+/// program that last received input do that, so a key that does nothing is sent
+/// first.
+pub fn take_focus(window: isize) {
+    if window == 0 {
+        return;
+    }
+    mask();
+    // SAFETY: a handle to our own window; a stale one is refused.
+    let _ = unsafe { SetForegroundWindow(HWND(window as *mut _)) };
 }
 
 /// Runs until `stop` is called. Returns at once if a listener is already running.

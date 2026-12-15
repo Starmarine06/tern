@@ -13,8 +13,10 @@
 
 mod dock;
 mod look;
+mod menu;
 mod motion;
 mod paint;
+mod pins;
 mod preview;
 mod signin;
 mod strip;
@@ -109,7 +111,7 @@ fn run(seconds: u64) -> io::Result<()> {
 }
 
 const USAGE: &str =
-    "usage: tern-shell [seconds | --restore | --dock [seconds] | --quit | --tray [seconds]]";
+    "usage: tern-shell [--dock [seconds] | --hide-test | --restore | --quit | --tray [seconds]]";
 
 fn seconds(text: &str) -> io::Result<u64> {
     text.parse().map_err(|_| {
@@ -146,7 +148,7 @@ fn start(args: &[&str]) -> io::Result<()> {
             look.signin = false;
             look.save()
         }
-        ["--dock"] => dock(None),
+        [] | ["--dock"] => dock(None),
         ["--dock", time] => dock(Some(seconds(time)?)),
         ["--quit"] => {
             dock::quit();
@@ -155,7 +157,7 @@ fn start(args: &[&str]) -> io::Result<()> {
         ["--watch", pid] => watch(pid.parse().map_err(io::Error::other)?),
         ["--tray"] => tray::watch(300),
         ["--tray", time] => tray::watch(seconds(time)?),
-        [] => run(60),
+        ["--hide-test"] => run(60),
         [time] => run(seconds(time)?),
         _ => Err(io::Error::other(USAGE)),
     }

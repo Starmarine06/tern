@@ -11,6 +11,9 @@ not.
 - Tabs, several views, sorting, and Downloads grouped by date
 - Search by name or contents, with filters for type, size and date
 - Previews for pictures, text, PDF, Office, Markdown, video and audio
+- Quick look: press Space to see a file or folder large, arrows for the next
+- Shortcuts are named without `.lnk`, and can be dragged to the dock
+- Right-click: run as administrator, create a shortcut, open its target
 - Zip files opened like folders, bulk rename, undo and redo
 - Network drives, the Recycle Bin, and "Who's using this?" for locked files
 - Can open folders, "Show in folder" and Win+E in place of Explorer
@@ -19,6 +22,9 @@ not.
 
 - Takes the taskbar's place at the bottom of the screen, centred
 - Pinned and running apps, tray icons, network, volume, battery and clock
+- Pin from the right-click menu or by dropping a file, folder or program on the
+  dock; drag pins to reorder them. The taskbar's File Explorer pin becomes Tern
+- A click on the blank space beside or inside the dock shows the desktop
 - Icons that grow under the pointer
 - Live previews of a program's windows when you rest on its icon; click one to
   switch to it, or close it there
@@ -44,7 +50,7 @@ The programs are in `target\release`.
 | `tern-files.exe` | Opens the file manager |
 | `tern-files.exe --make-default` | Installs it and opens folders with it |
 | `tern-files.exe --restore-explorer` | Hands folders back to Explorer |
-| `tern-shell.exe --dock` | Starts the dock, and starts it at sign-in from then on |
+| `tern-shell.exe` or `--dock` | Starts the dock, and starts it at sign-in from then on |
 | `tern-shell.exe --quit` | Closes the dock |
 | `tern-shell.exe --restore` | Brings back the taskbar and stops starting at sign-in |
 

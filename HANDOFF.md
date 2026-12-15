@@ -1,9 +1,7 @@
 # Where things stand (14 Dec 2026)
 
 The installed copy on C: is current, so just use Windows as normal and Tern opens.
-
-"Show in folder" now selects the file. Checked with Tern closed and already open,
-using the same Windows call browsers use. **Not committed yet.**
+Start with [TESTING.md](TESTING.md). **The latest work is not committed yet.**
 
 ## Please try by hand
 1. Download something in your browser, then "Show in folder". Do it with Tern
@@ -21,6 +19,9 @@ To go back to Explorer: run tern.exe --restore-explorer, or double-click
 %LOCALAPPDATA%\Tern\restore-explorer.reg.
 
 ## Known
+- Opening Start puts Windows' taskbar in a higher window layer until a window is
+  clicked. Tray icons added in that time go past the dock. If Start was closed
+  with Esc only, click any window.
 - X: is nearly full (under 5 GB free).
 - One address bar test and one right-click menu test have each failed once under
   load; both pass on rerun. The first now waits properly.
@@ -31,10 +32,18 @@ Downloads; the view menu and the column header menu have "Group by date" for any
 folder. The installed copy does not have it yet.
 
 ## Dock
-`tern-shell --dock` puts the dock in place of the taskbar. A copy is installed
+`tern-shell` (or `--dock`) puts the dock in place of the taskbar. A copy is installed
 beside Tern in `%LOCALAPPDATA%\Programs\Tern`. It starts at sign-in unless
-unticked in its menu (the `TernDock` value under the user's Run key); `--restore`
-also unticks it. Not yet checked across a real sign-out.
+unticked in its menu; `--restore` also unticks it. It is a logon scheduled task
+named `TernDock` (no admin needed), not a Run-key value: Windows starts Run-key
+programs one at a time, about 30 s apart, so on 15 Dec the dock came up five
+minutes after boot. The Run value is only the fallback if the task can't be made.
+The task is made and the old value gone; not yet checked across a real sign-out.
+`TernHotkey` (the Win+E listener) is a logon task too (`tern_win::logon`), and the
+listener exits at once when Tern doesn't own Win+E, so restoring from the .reg
+file alone leaves a harmless task. Tabs glide when moved, opened or closed, and the
+one being dragged follows the pointer (`Files::glide`); not yet watched by hand.
+Run the dock's tests with the dock quit: its tray test fails while one is running.
 
 Animations (`motion.rs`, off from the dock's menu): icons grow under the
 pointer, a launching app's icon hops until its window appears, and the tray
@@ -70,6 +79,13 @@ see-through ones can't hold DWM thumbnails. They open after 0.4 s on an icon. A
 minimised window shows the program's icon. Checked: opening, the close button,
 and restoring a minimised window by clicking. Not checked: several windows of
 one program side by side.
+
+Pins (`pins.rs`) live in `%APPDATA%\Tern\pins.txt`, copied from the taskbar
+the first time and separate after that. Checked: pin, unpin, drag to reorder.
+Not checked: dropping a file from Explorer onto the dock.
+
+While hidden, Explorer's taskbar is also disabled, or Tab from the desktop goes
+into it. Explorer still moves the focus there, so the dock hands it back.
 
 ## Not done
 See PARITY.md ("Needed") and SHELL-PLAN.md (taskbar, desktop, Start).

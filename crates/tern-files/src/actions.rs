@@ -287,9 +287,16 @@ impl Files {
             return;
         };
         self.scroll_to_selected = true;
+        let entry = &self.entries[index];
+        // A shortcut is renamed by the name it shows.
+        let hidden = if entry.is_dir {
+            0
+        } else {
+            crate::special::hidden_ending(&entry.name).len()
+        };
         self.renaming = Some(Renaming {
             index,
-            text: self.entries[index].name.clone(),
+            text: entry.name[..entry.name.len() - hidden].to_owned(),
             focus: true,
         });
     }
@@ -301,8 +308,18 @@ impl Files {
         let Some(entry) = self.entries.get(renaming.index) else {
             return;
         };
-        let name = renaming.text.trim().to_owned();
-        if name == entry.name || name.is_empty() {
+        let mut name = renaming.text.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        // Put back what the box didn't show.
+        if !entry.is_dir {
+            let hidden = crate::special::hidden_ending(&entry.name);
+            if !crate::special::hidden_ending(&name).eq_ignore_ascii_case(hidden) {
+                name.push_str(hidden);
+            }
+        }
+        if name == entry.name {
             return;
         }
         if !tern_core::valid_name(&name) {

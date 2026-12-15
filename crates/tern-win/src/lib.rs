@@ -10,6 +10,7 @@ pub mod ghost;
 pub mod holders;
 pub mod hotkey;
 pub mod locale;
+pub mod logon;
 pub mod menu;
 pub mod namespace;
 pub mod network;

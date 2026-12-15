@@ -76,7 +76,12 @@ pub fn shortcut(target: &Path, into: &Path) -> Result<()> {
         .chain((2..).map(|n| into.join(format!("{name} - Shortcut ({n}).lnk"))))
         .find(|p| !p.exists())
         .expect("the numbers never run out");
-    let (target, link) = (wide(target), wide(&link));
+    link_to(target, &link)
+}
+
+/// Saves a shortcut to `target` at `link`, replacing one already there.
+pub fn link_to(target: &Path, link: &Path) -> Result<()> {
+    let (target, link) = (wide(target), wide(link));
     // SAFETY: COM is initialised here; both strings outlive the calls.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -124,6 +129,27 @@ pub fn run(owner: isize, line: &str, folder: Option<&Path>) -> Result<()> {
         )
     };
     // Anything above 32 means it started.
+    if code.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(windows::core::Error::from_thread())
+    }
+}
+
+/// Starts a program with administrator rights, after Windows has asked.
+pub fn run_as_admin(owner: isize, path: &Path) -> Result<()> {
+    let path = wide(path);
+    // SAFETY: both strings are null terminated and outlive the call.
+    let code = unsafe {
+        ShellExecuteW(
+            window(owner),
+            w!("runas"),
+            PCWSTR(path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
     if code.0 as usize > 32 {
         Ok(())
     } else {
@@ -236,7 +262,7 @@ pub fn extract(zip: &Path, into: &Path) -> std::io::Result<()> {
     ])
 }
 
-pub(crate) fn target_of(shortcut: &Path) -> Result<PathBuf> {
+pub fn target_of(shortcut: &Path) -> Result<PathBuf> {
     let path = wide(shortcut);
     let mut target = [0u16; 1024];
     // SAFETY: COM is initialised by the caller; buffers carry their lengths.

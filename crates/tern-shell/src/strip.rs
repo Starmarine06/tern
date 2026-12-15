@@ -292,6 +292,8 @@ mod tests {
             icon.uFlags = NIF_MESSAGE | NIF_ICON;
             icon.uCallbackMessage = CALLBACK;
             icon.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+            // Explorer raises its own tray window now and then.
+            tray::raise(tray);
             assert_ne!(Shell_NotifyIconW(NIM_ADD, &icon), 0);
             icon.Anonymous.uVersion = 4;
             assert_ne!(Shell_NotifyIconW(NIM_SETVERSION, &icon), 0);

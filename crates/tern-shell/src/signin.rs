@@ -50,13 +50,22 @@ fn write(key: &str, command: Option<&str>) -> io::Result<()> {
     }
 }
 
+const TASK: &str = "TernDock";
+
 /// Turns starting at sign-in on or off.
 pub fn set(on: bool) -> io::Result<()> {
-    let command = match on {
-        true => Some(format!("\"{}\" --dock", program()?.display())),
-        false => None,
-    };
-    write(RUN, command.as_deref())
+    if !on {
+        // Both, so nothing is left behind whichever way it was set.
+        tern_win::logon::delete(TASK);
+        return write(RUN, None);
+    }
+    let program = program()?;
+    match tern_win::logon::create(TASK, &program, "--dock") {
+        // The task replaces the Run entry rather than doubling it.
+        Ok(()) => write(RUN, None),
+        // No task scheduler access: the slow Run key still beats nothing.
+        Err(_) => write(RUN, Some(&format!("\"{}\" --dock", program.display()))),
+    }
 }
 
 #[cfg(test)]

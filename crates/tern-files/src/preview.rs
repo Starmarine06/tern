@@ -34,14 +34,14 @@ pub struct Live {
     wanted: Option<Shown>,
     shown: Option<Shown>,
     /// The media file the user pressed play on.
-    playing: Option<PathBuf>,
+    pub(crate) playing: Option<PathBuf>,
     muted: bool,
     /// The selection and when it was made.
     resting: Option<(PathBuf, Instant)>,
 }
 
 /// Text and code are shown by Tern itself, which is quicker and themed.
-fn is_document(path: &Path) -> bool {
+pub(crate) fn is_document(path: &Path) -> bool {
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -54,19 +54,26 @@ fn is_document(path: &Path) -> bool {
     !plain && !code && can_preview(path)
 }
 
-#[derive(Default)]
 pub struct Text {
+    /// The most of the file that is read.
+    limit: u64,
     of: Option<(PathBuf, Option<SystemTime>)>,
     text: Option<String>,
     loading: Option<Receiver<Option<String>>>,
 }
 
+impl Default for Text {
+    fn default() -> Self {
+        Self::reading(HEAD)
+    }
+}
+
 /// The beginning of a file, or `None` if it looks binary.
-fn head(path: &Path) -> Option<String> {
+fn head(path: &Path, limit: u64) -> Option<String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(HEAD)
+        .take(limit)
         .read_to_end(&mut bytes)
         .ok()?;
     if bytes.contains(&0) {
@@ -76,7 +83,16 @@ fn head(path: &Path) -> Option<String> {
 }
 
 impl Text {
-    fn get(
+    pub fn reading(limit: u64) -> Self {
+        Self {
+            limit,
+            of: None,
+            text: None,
+            loading: None,
+        }
+    }
+
+    pub(crate) fn get(
         &mut self,
         path: &Path,
         modified: Option<SystemTime>,
@@ -85,10 +101,10 @@ impl Text {
         let wanted = Some((path.to_path_buf(), modified));
         if self.of != wanted {
             let (tx, rx) = channel();
-            let (path, ctx) = (path.to_path_buf(), ctx.clone());
+            let (path, ctx, limit) = (path.to_path_buf(), ctx.clone(), self.limit);
             std::thread::spawn(move || {
                 // Fails only if the selection has already moved on.
-                let _ = tx.send(head(&path));
+                let _ = tx.send(head(&path, limit));
                 ctx.request_repaint();
             });
             self.of = wanted;
@@ -155,11 +171,17 @@ impl Files {
     }
 
     /// A video or audio file: its picture until play is pressed, then the player.
-    fn media_preview(&mut self, ui: &mut Ui, path: &Path, entry: &tern_core::Entry) {
+    pub(crate) fn media_preview(&mut self, ui: &mut Ui, path: &Path, entry: &tern_core::Entry) {
         let p = palette(ui.ctx());
         let width = ui.available_width();
         let video = entry.kind() == Kind::Video;
-        let height = if video { width * 9.0 / 16.0 } else { 160.0 };
+        // Room is left for the controls underneath.
+        let tallest = (ui.available_height() - 70.0).max(160.0);
+        let height = if video {
+            (width * 9.0 / 16.0).min(tallest)
+        } else {
+            160.0
+        };
         let (area, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
         ui.painter().rect_filled(area, 8.0, egui::Color32::BLACK);
         let started = self.live.playing.as_deref() == Some(path);
@@ -176,11 +198,11 @@ impl Files {
                 crate::icons::paint(ui, &texture, area.center(), full.max_elem() * scale, 1.0);
             }
             if started {
-                // Sound has nothing to draw, so the player gets a token area.
-                let corner = egui::Rect::from_min_size(area.min, vec2(16.0, 16.0));
+                // Sound has nothing to draw, so the player is put out of sight.
+                let unseen = egui::Rect::from_min_size(egui::pos2(-32.0, -32.0), vec2(16.0, 16.0));
                 self.live.wanted = Some(Shown {
                     path: path.into(),
-                    rect: Self::pixels(ui, corner),
+                    rect: Self::pixels(ui, unseen),
                     media: true,
                 });
             }
@@ -239,9 +261,9 @@ impl Files {
     }
 
     /// A document Windows can render: PDF, Office, Markdown and so on.
-    fn document_preview(&mut self, ui: &mut Ui, path: &Path) {
+    pub(crate) fn document_preview(&mut self, ui: &mut Ui, path: &Path, below: f32) {
         let p = palette(ui.ctx());
-        let height = (ui.available_height() - 170.0).max(220.0);
+        let height = (ui.available_height() - below).max(220.0);
         let size = vec2(ui.available_width(), height);
         let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         ui.painter().rect_filled(area, 8.0, p.window);
@@ -374,7 +396,7 @@ impl Files {
             return;
         }
         if rich && is_document(&path) {
-            self.document_preview(ui, &path);
+            self.document_preview(ui, &path, 170.0);
             self.details(ui, &path, &entry);
             return;
         }

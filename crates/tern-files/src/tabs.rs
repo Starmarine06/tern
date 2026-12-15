@@ -231,6 +231,30 @@ impl Files {
         }
     }
 
+    /// Where tab `n` is drawn. It slides to its slot when tabs move, open or
+    /// close, and while it is being dragged it sticks to the pointer.
+    fn glide(&self, ui: &Ui, response: &egui::Response, slot: Rect, n: usize, follow: bool) -> Rect {
+        let ctx = ui.ctx();
+        let id = ui.scope_id().with(("tab-glide", self.tabs[n].id));
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        if response.drag_started() {
+            let grab = pointer.map_or(slot.width() / 2.0, |at| at.x - slot.left());
+            ctx.data_mut(|d| d.insert_temp(id.with("grab"), grab));
+        }
+        let grab = ctx
+            .data(|d| d.get_temp::<f32>(id.with("grab")))
+            .unwrap_or(slot.width() / 2.0);
+        let following = response.dragged() && follow;
+        let target = match pointer {
+            Some(at) if following => (at.x - grab).max(ui.max_rect().left()),
+            _ => slot.left(),
+        };
+        let time = if following { 0.0 } else { 0.14 };
+        let left = ctx.animate_value_with_time(id.with("x"), target, time);
+        let width = ctx.animate_value_with_time(id.with("w"), slot.width(), 0.14);
+        Rect::from_min_size(pos2(left, slot.top()), vec2(width, slot.height()))
+    }
+
     pub fn tab_strip(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
         let ctx = ui.ctx().clone();
@@ -251,8 +275,13 @@ impl Files {
                     (self.tabs[n].dir.clone(), self.tabs[n].query.clone())
                 };
                 let name = title(&dir, &query);
-                let (rect, response) =
+                let (slot, response) =
                     ui.allocate_exact_size(vec2(width, 32.0), Sense::click_and_drag());
+                // Pulled away from the row, a tab becomes its own window.
+                let pointer = ui.input(|i| i.pointer.latest_pos());
+                let away = pointer.is_some_and(|at| torn(at, slot, ui.ctx().content_rect()));
+                // A tab being dragged follows the pointer; every other move glides.
+                let rect = self.glide(ui, &response, slot, n, count > 1 && !away);
                 if active {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(8), p.field);
@@ -278,7 +307,7 @@ impl Files {
                 }
                 let color = if active { p.text } else { p.muted };
                 let left = pos2(rect.left() + 30.0, rect.center().y);
-                text(ui, left, width - 56.0, &name, 13.0, color);
+                text(ui, left, rect.width() - 56.0, &name, 13.0, color);
 
                 response.widget_info(|| {
                     WidgetInfo::selected(Role::Button, true, active, format!("Tab {name}"))
@@ -299,9 +328,6 @@ impl Files {
                 } else if response.clicked() {
                     switch = Some(n);
                 }
-                // Pulled away from the row, a tab becomes its own window.
-                let pointer = ui.input(|i| i.pointer.latest_pos());
-                let away = pointer.is_some_and(|at| torn(at, rect, ui.ctx().content_rect()));
                 if response.drag_started() && count == 1 {
                     // The only tab drags the whole window.
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -323,9 +349,9 @@ impl Files {
                 if response.dragged()
                     && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
                 {
-                    let over = if pointer.x > rect.right() && n + 1 < count {
+                    let over = if pointer.x > slot.right() && n + 1 < count {
                         Some(n + 1)
-                    } else if pointer.x < rect.left() && n > 0 {
+                    } else if pointer.x < slot.left() && n > 0 {
                         Some(n - 1)
                     } else {
                         None
@@ -334,7 +360,7 @@ impl Files {
                 }
                 if folder {
                     self.zones.push(Zone {
-                        rect: [rect.left(), rect.top(), rect.right(), rect.bottom()],
+                        rect: [slot.left(), slot.top(), slot.right(), slot.bottom()],
                         folder: dir,
                     });
                 }

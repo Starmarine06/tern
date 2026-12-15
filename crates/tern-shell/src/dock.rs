@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -21,22 +21,24 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, SendInput, TME_LEAVE,
-    TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON, VK_LWIN, VK_RBUTTON, VK_TAB,
+    GetAsyncKeyState, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, ReleaseCapture, SendInput,
+    SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON, VK_LWIN, VK_RBUTTON,
+    VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
-    ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage,
-    ShellExecuteW,
+    ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, DragAcceptFiles,
+    DragFinish, DragQueryFileW, DragQueryPoint, HDROP, SHAppBarMessage, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use tern_win::apps::{self, Pin};
 
 use crate::look::{CLEAREST, Look, SIZES};
+use crate::menu::{self, Chip, Row};
 use crate::motion;
 use crate::paint::{Area, Canvas, Picture};
 use crate::tray::{self, SEEN, Update};
-use crate::{preview, signin, strip, taskbar};
+use crate::{pins, preview, signin, strip, taskbar};
 
 const CLASS: &str = "TernDock";
 /// The title of the main window, by which `--quit` finds it.
@@ -63,6 +65,9 @@ const FRAME: usize = 2;
 const SYMBOLS: &str = "Segoe Fluent Icons";
 const WORDS: &str = "Segoe UI";
 
+/// Colours offered in the menu: the standard one first.
+const PRESETS: [u32; 5] = [0x22_1E_2E, 0x10_10_14, 0x1E_2A_3A, 0x3A_1E_2E, 0xEC_EA_F2];
+
 /// The buttons before the apps.
 const FIXED: [(Target, &str); 3] = [
     (Target::Start, "Start"),
@@ -85,6 +90,11 @@ fn at_percent(size: i32, percent: u32) -> i32 {
 /// A length on screen, following both Windows' scaling and the user's size.
 pub fn scaled(size: i32) -> i32 {
     at_percent(size, SIZE.load(Ordering::Relaxed))
+}
+
+/// A length that follows Windows' scaling only, for menus.
+pub fn ui(size: i32) -> i32 {
+    at_percent(size, 100)
 }
 
 /// Text stops shrinking before it gets hard to read.
@@ -156,6 +166,19 @@ struct Dock {
     moving: bool,
     /// Our stand-in for Explorer's tray window.
     tray_window: isize,
+    /// The unseen window over the rest of the reserved strip.
+    strip: isize,
+    /// A pinned icon being held down.
+    drag: Option<Drag>,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Which pin, and where the pointer went down.
+    pin: usize,
+    from: i32,
+    /// Whether it has moved far enough to be a drag and not a click.
+    moved: bool,
 }
 
 const BAR: usize = 0;
@@ -280,13 +303,6 @@ impl Dock {
             .or_insert_with(|| {
                 // A store app's program file has no icon of its own.
                 let source = match &app.link {
-                    // Tern's own program has no icon yet; a folder stands for it.
-                    _ if app.exe.file_stem().is_some_and(|n| {
-                        n.eq_ignore_ascii_case("tern") || n.eq_ignore_ascii_case("tern-files")
-                    }) =>
-                    {
-                        std::env::var_os("USERPROFILE").unwrap_or_default().into()
-                    }
                     Some(link) => link.clone(),
                     None if app.key.contains('!') => {
                         format!("shell:AppsFolder\\{}", app.key).into()
@@ -489,7 +505,10 @@ impl Dock {
 
     /// Where the icons should be heading: grown under the pointer, else at rest.
     fn target_level(&self) -> f32 {
-        let over = self.hover.is_some_and(|(window, _)| window == BAR);
+        // Not on a blank part: growing there would slide an icon under a click.
+        let over = self
+            .hover
+            .is_some_and(|(window, target)| window == BAR && target != Target::Blank);
         if over && self.look.animate { 1.0 } else { 0.0 }
     }
 
@@ -516,6 +535,37 @@ impl Dock {
             }
         }
         resting != target || self.level != target || !self.hopping.is_empty() || opening
+    }
+
+    /// The place among the pins that a point along the dock falls on.
+    fn pin_at(&self, x: i32) -> usize {
+        (self.place(x).floor() as isize - FIXED.len() as isize).max(0) as usize
+    }
+
+    /// Saves the pins and shows them.
+    fn pins_changed(&mut self) {
+        pins::save(&self.pins);
+        self.look_around();
+        self.draw();
+    }
+
+    /// The pointer moving with a pinned icon held. True once it is a drag.
+    fn drag_to(&mut self, x: i32) -> bool {
+        let Some(mut drag) = self.drag else {
+            return false;
+        };
+        // SAFETY: takes a constant.
+        drag.moved |= (x - drag.from).abs() > unsafe { GetSystemMetrics(SM_CXDRAG) }.max(6);
+        if drag.moved {
+            let to = self.pin_at(x).min(self.pins.len().saturating_sub(1));
+            if pins::shift(&mut self.pins, drag.pin, to) {
+                drag.pin = to;
+                self.look_around();
+                self.draw();
+            }
+        }
+        self.drag = Some(drag);
+        drag.moved
     }
 
     /// What to show for a program's open windows, and where.
@@ -549,7 +599,7 @@ impl Dock {
     /// Opens, updates or closes the window previews. Returns what to show, for
     /// the caller to do once the dock is no longer borrowed.
     fn peek(&mut self, changed: bool) -> Option<Option<preview::Request>> {
-        if self.hidden || self.panel {
+        if self.hidden || self.panel || self.drag.is_some() {
             return preview::shown().map(|_| None);
         }
         let over = if preview::under_pointer() {
@@ -789,7 +839,10 @@ impl Dock {
     /// Looks again at the windows and the status. True when something changed.
     fn look_around(&mut self) -> bool {
         let front = apps::foreground();
-        let front = if self.windows.contains(&front) {
+        let mut owner = 0;
+        // SAFETY: a stale handle leaves the number at zero.
+        unsafe { GetWindowThreadProcessId(front as HWND, &mut owner) };
+        let front = if owner == std::process::id() {
             self.front
         } else {
             front
@@ -938,65 +991,14 @@ pub fn search() {
     }
 }
 
-/// Shows a menu at the pointer and returns the number of the line chosen.
-fn menu(owner: HWND, lines: &[(usize, String)], look: Option<Look>) -> usize {
-    // SAFETY: the menus are destroyed before returning; text is null terminated.
-    unsafe {
-        let menu = CreatePopupMenu();
-        for (id, label) in lines {
-            if *id == 0 {
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            } else {
-                // The lines that are switches.
-                let on = look.is_some_and(|l| (*id == 4 && l.signin) || (*id == 5 && l.animate));
-                let tick = if on { MF_CHECKED } else { 0 };
-                AppendMenuW(menu, MF_STRING | tick, *id, tray::wide(label).as_ptr());
-            }
-        }
-        if let Some(Look { opacity, size, .. }) = look {
-            let sizes = CreatePopupMenu();
-            for percent in [60, 75, 90, 100, 125, 150] {
-                let label = tray::wide(&format!("{percent}%"));
-                let tick = if percent == size { MF_CHECKED } else { 0 };
-                AppendMenuW(
-                    sizes,
-                    MF_STRING | tick,
-                    (2000 + percent) as usize,
-                    label.as_ptr(),
-                );
-            }
-            let label = tray::wide("Size");
-            AppendMenuW(menu, MF_POPUP, sizes as usize, label.as_ptr());
-            let levels = CreatePopupMenu();
-            for percent in [100, 85, 70, 55, CLEAREST] {
-                let label = tray::wide(&format!("{percent}% solid"));
-                let tick = if percent == opacity { MF_CHECKED } else { 0 };
-                AppendMenuW(
-                    levels,
-                    MF_STRING | tick,
-                    (1000 + percent) as usize,
-                    label.as_ptr(),
-                );
-            }
-            let label = tray::wide("Transparency");
-            AppendMenuW(menu, MF_POPUP, levels as usize, label.as_ptr());
-        }
-        let mut at = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut at);
-        // Without this the menu stays open when you click elsewhere.
-        SetForegroundWindow(owner);
-        let chosen = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            0,
-            owner,
-            null(),
-        );
-        DestroyMenu(menu);
-        chosen as usize
-    }
+/// Shows a menu above the pointer and returns the number of the line chosen.
+fn menu(rows: Vec<Row>, look: Look) -> usize {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: fills the point.
+    unsafe { GetCursorPos(&mut at) };
+    // Clear of the dock itself.
+    let above = screen().bottom - scaled(HEIGHT + GAP) - ui(8);
+    menu::show(rows, look, at.x, at.y.min(above))
 }
 
 fn pick_color(owner: HWND, now: u32) -> Option<u32> {
@@ -1018,25 +1020,63 @@ fn pick_color(owner: HWND, now: u32) -> Option<u32> {
 /// The menu for the look of the dock and for leaving it.
 fn settings_menu(owner: HWND) {
     let look = DOCK.with_borrow(|d| d.look);
-    let lines = [
-        (1, "Colour…".to_owned()),
-        (2, "Standard colour".to_owned()),
-        (0, String::new()),
-        (5, "Animations".to_owned()),
-        (4, "Start at sign-in".to_owned()),
-        (3, "Quit the dock".to_owned()),
+    let chip = |id: usize, text: &str, color: Option<u32>, selected: bool| Chip {
+        id,
+        text: text.to_owned(),
+        color,
+        selected,
+    };
+    let mut colors: Vec<Chip> = PRESETS
+        .iter()
+        .enumerate()
+        .map(|(n, &c)| chip(3000 + n, "", Some(c), look.color == c))
+        .collect();
+    colors.push(chip(1, "+", None, !PRESETS.contains(&look.color)));
+    let sizes = [60, 75, 90, 100, 125, 150]
+        .map(|p| chip(2000 + p as usize, &p.to_string(), None, look.size == p))
+        .into();
+    let solid = [100, 85, 70, 55, CLEAREST]
+        .map(|p| chip(1000 + p as usize, &format!("{p}%"), None, look.opacity == p))
+        .into();
+    let switch = |id, glyph, label: &str, on| Row::Item {
+        id,
+        glyph,
+        label: label.to_owned(),
+        switch: Some(on),
+        danger: false,
+    };
+    let rows = vec![
+        Row::Choices {
+            label: "Colour",
+            chips: colors,
+        },
+        Row::Choices {
+            label: "Size",
+            chips: sizes,
+        },
+        Row::Choices {
+            label: "How solid",
+            chips: solid,
+        },
+        Row::Rule,
+        switch(5, "\u{E768}", "Animations", look.animate),
+        switch(4, "\u{E7E8}", "Start at sign-in", look.signin),
+        Row::Rule,
+        Row::Item {
+            id: 3,
+            glyph: "\u{E711}",
+            label: "Quit the dock".to_owned(),
+            switch: None,
+            danger: true,
+        },
     ];
-    let chosen = menu(owner, &lines, Some(look));
+    let chosen = menu(rows, look);
     let mut wanted = look;
     match chosen {
         1 => match pick_color(owner, look.color) {
             Some(color) => wanted.color = color,
             None => return,
         },
-        2 => {
-            wanted.color = Look::default().color;
-            wanted.opacity = Look::default().opacity;
-        }
         5 => wanted.animate = !look.animate,
         4 => {
             wanted.signin = !look.signin;
@@ -1045,7 +1085,11 @@ fn settings_menu(owner: HWND) {
         // SAFETY: leaves the message loop on this thread.
         3 => return unsafe { PostQuitMessage(0) },
         1000..2000 => wanted.opacity = chosen as u32 - 1000,
-        2000.. => wanted.size = chosen as u32 - 2000,
+        2000..3000 => wanted.size = chosen as u32 - 2000,
+        3000.. => match PRESETS.get(chosen - 3000) {
+            Some(&color) => wanted.color = color,
+            None => return,
+        },
         _ => return,
     }
     wear(wanted);
@@ -1074,10 +1118,19 @@ fn wear(look: Look) {
     tray::lower(tray_window as HWND);
     reserve(bar as HWND, true);
     tray::raise(tray_window as HWND);
+    place_strip(DOCK.with_borrow(|d| d.strip) as HWND);
     DOCK.with_borrow_mut(Dock::draw);
 }
 
 fn left_click(target: Target) {
+    // Anything else opened from the dock takes the place of the tray panel.
+    if !matches!(target, Target::Tray | Target::Icon(_)) {
+        DOCK.with_borrow_mut(|d| {
+            if std::mem::take(&mut d.panel) {
+                d.draw();
+            }
+        });
+    }
     match target {
         Target::Start => press(&[VK_LWIN]),
         Target::Search => search(),
@@ -1119,7 +1172,8 @@ fn left_click(target: Target) {
                 },
             }
         }
-        Target::Icon(_) | Target::Blank => {}
+        Target::Blank => show_desktop(),
+        Target::Icon(_) => {}
     }
 }
 
@@ -1131,21 +1185,59 @@ fn right_click(owner: HWND, target: Target) {
         return;
     };
     preview::dismiss(Some(app.key.clone()));
-    let mut lines = Vec::new();
+    // Pins come first among the apps, so this is its place in both.
+    let (pinned, look, icon) = DOCK.with_borrow_mut(|d| {
+        // The menu has the pointer now.
+        d.hover = None;
+        d.draw();
+        (n < d.pins.len(), d.look, d.app_picture(&app))
+    });
+    let mut rows = vec![
+        Row::Header {
+            title: app.name.clone(),
+            icon,
+        },
+        Row::Rule,
+    ];
     if app.link.is_some() {
-        lines.push((1, format!("Open {}", app.name)));
+        rows.push(menu::item(1, "\u{E8A7}", "Open"));
+    }
+    rows.push(match pinned {
+        true => menu::item(3, "\u{E77A}", "Unpin from dock"),
+        false => menu::item(3, "\u{E718}", "Pin to dock"),
+    });
+    if !app.windows.is_empty() {
+        rows.push(Row::Rule);
     }
     for (i, (_, title)) in app.windows.iter().enumerate() {
-        let short: String = title.chars().take(50).collect();
-        lines.push((100 + i, format!("Close  {short}")));
+        rows.push(menu::item(100 + i, "\u{E8BB}", format!("Close  {title}")));
     }
     if app.windows.len() > 1 {
-        lines.push((2, "Close all windows".to_owned()));
+        rows.push(Row::Item {
+            id: 2,
+            glyph: "\u{E74D}",
+            label: "Close all windows".to_owned(),
+            switch: None,
+            danger: true,
+        });
     }
-    if lines.is_empty() {
-        return;
-    }
-    match menu(owner, &lines, None) {
+    match menu(rows, look) {
+        3 => DOCK.with_borrow_mut(|d| {
+            if pinned {
+                if n < d.pins.len() {
+                    d.pins.remove(n);
+                }
+            } else {
+                // A store app is opened by its identity, others by their program.
+                let link = match app.key.contains('!') {
+                    true => format!("shell:AppsFolder\\{}", app.key).into(),
+                    false => app.exe.clone(),
+                };
+                let at = d.pins.len();
+                pins::insert(&mut d.pins, at, apps::pin(&link, app.name.clone()));
+            }
+            d.pins_changed();
+        }),
         1 => {
             if let Some(link) = &app.link {
                 launch(link);
@@ -1159,6 +1251,16 @@ fn right_click(owner: HWND, target: Target) {
         }
         _ => {}
     }
+}
+
+/// Set while the tray icons still have to be asked for.
+static ICONS_OWED: AtomicBool = AtomicBool::new(false);
+
+/// The window `Shell_NotifyIcon` sends to.
+fn first_tray_window() -> HWND {
+    let class = tray::wide("Shell_TrayWnd");
+    // SAFETY: a null terminated class name.
+    unsafe { FindWindowW(class.as_ptr(), null()) }
 }
 
 /// Programs add their tray icons again when told a taskbar has appeared.
@@ -1182,8 +1284,15 @@ fn tick() {
     // Explorer raises its own tray window now and then; icons go to the first.
     let tray_window = DOCK.with_borrow(|d| d.tray_window);
     tray::raise(tray_window as HWND);
+    taskbar::pass_focus_on(tray_window as HWND);
     // Asked once Explorer has settled, or it takes the answers itself.
     if ASK_FOR_ICONS.contains(&DOCK.with_borrow(|d| d.ticks)) {
+        ICONS_OWED.store(true, Ordering::Relaxed);
+    }
+    // While Start is up, and until a window is next clicked, Windows keeps its
+    // own tray window above every other. Answers would go there.
+    if ICONS_OWED.load(Ordering::Relaxed) && first_tray_window() == tray_window as HWND {
+        ICONS_OWED.store(false, Ordering::Relaxed);
         ask_for_icons();
     }
     let peek = DOCK.with_borrow_mut(|d| {
@@ -1202,7 +1311,7 @@ fn tick() {
         if hidden != d.hidden {
             d.hidden = hidden;
             let show = if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE };
-            for &window in &d.windows[..2] {
+            for &window in [d.strip].iter().chain(&d.windows[..2]) {
                 // SAFETY: our own windows.
                 unsafe { ShowWindow(window as HWND, show) };
             }
@@ -1270,10 +1379,50 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             unsafe { PostQuitMessage(0) };
         }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_DROPFILES => dropped(w as HDROP),
+        WM_LBUTTONUP if DOCK.with_borrow(|d| d.strip == window as isize) => show_desktop(),
+        WM_RBUTTONUP if DOCK.with_borrow(|d| d.strip == window as isize) => settings_menu(window),
+        // Another program took the mouse in the middle of a drag.
+        WM_CAPTURECHANGED => DOCK.with_borrow_mut(|d| {
+            if d.drag.take().is_some_and(|drag| drag.moved) {
+                d.pins_changed();
+            }
+        }),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN
         | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP => {
             let Some(which) = which() else { return 0 };
             let target = DOCK.with_borrow(|d| d.target(which, point.0, point.1));
+            // Holding a pinned icon and moving it reorders the pins.
+            if which == BAR {
+                if let (WM_LBUTTONDOWN, Some(Target::App(n))) = (message, target) {
+                    let held = DOCK.with_borrow_mut(|d| {
+                        d.drag = (n < d.pins.len()).then_some(Drag {
+                            pin: n,
+                            from: point.0,
+                            moved: false,
+                        });
+                        d.drag.is_some()
+                    });
+                    if held {
+                        preview::dismiss(None);
+                        // SAFETY: our own window, until the button comes up.
+                        unsafe { SetCapture(window) };
+                    }
+                }
+                if message == WM_MOUSEMOVE && DOCK.with_borrow_mut(|d| d.drag_to(point.0)) {
+                    return 0;
+                }
+                if message == WM_LBUTTONUP
+                    && let Some(drag) = DOCK.with_borrow_mut(|d| d.drag.take())
+                {
+                    // SAFETY: gives back what was taken above.
+                    unsafe { ReleaseCapture() };
+                    if drag.moved {
+                        DOCK.with_borrow_mut(Dock::pins_changed);
+                        return 0;
+                    }
+                }
+            }
             if message == WM_MOUSEMOVE {
                 let mut leave = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1303,6 +1452,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                         strip::pass_on(&icon, message);
                     }
                 }
+                Some(Target::Blank) if which == PANEL && message == WM_LBUTTONUP => {}
                 Some(target) if message == WM_LBUTTONUP => left_click(target),
                 Some(target) if message == WM_RBUTTONUP => right_click(window, target),
                 _ => {}
@@ -1320,6 +1470,58 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
     }
     0
+}
+
+/// Lays the unseen window over the strip the dock reserves. A click there goes
+/// to the desktop, as the blank parts of the dock do.
+fn place_strip(window: HWND) {
+    let screen = screen();
+    let tall = scaled(HEIGHT + GAP * 2);
+    // SAFETY: our own window. It stays below the dock's, made topmost after it.
+    unsafe {
+        // Not quite clear, or clicks would pass through it.
+        SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
+        SetWindowPos(
+            window,
+            null_mut(),
+            screen.left,
+            screen.bottom - tall,
+            screen.right - screen.left,
+            tall,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Minimises everything, or brings it back if it already is.
+fn show_desktop() {
+    press(&[VK_LWIN, u16::from(b'D')]);
+}
+
+/// Pins what was dropped on the dock, where it was dropped.
+fn dropped(drop: HDROP) {
+    let mut point = POINT { x: 0, y: 0 };
+    let mut paths = Vec::new();
+    // SAFETY: the handle is the one Windows sent, given back below.
+    unsafe {
+        DragQueryPoint(drop, &mut point);
+        for n in 0..DragQueryFileW(drop, u32::MAX, null_mut(), 0) {
+            let mut path = vec![0u16; 1024];
+            let len = DragQueryFileW(drop, n, path.as_mut_ptr(), path.len() as u32);
+            paths.push(PathBuf::from(String::from_utf16_lossy(
+                &path[..len as usize],
+            )));
+        }
+        DragFinish(drop);
+    }
+    DOCK.with_borrow_mut(|d| {
+        let first = d.pin_at(point.x).min(d.pins.len());
+        for (at, path) in (first..).zip(paths) {
+            let pin = apps::pin(&path, pins::name_of(&path));
+            pins::insert(&mut d.pins, at, pin);
+        }
+        d.pins_changed();
+    });
 }
 
 /// Keeps maximised windows above the dock, or gives the space back.
@@ -1345,7 +1547,8 @@ fn reserve(window: HWND, on: bool) {
     }
 }
 
-fn create(title: &str) -> io::Result<HWND> {
+/// A window owned by another always stays in front of it.
+fn create(title: &str, owner: HWND) -> io::Result<HWND> {
     let (class, title) = (tray::wide(CLASS), tray::wide(title));
     // SAFETY: the class is registered by `run`, and the strings live across the call.
     let window = unsafe {
@@ -1358,7 +1561,7 @@ fn create(title: &str) -> io::Result<HWND> {
             0,
             0,
             0,
-            null_mut(),
+            owner,
             null_mut(),
             null_mut(),
             null(),
@@ -1397,7 +1600,14 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
-    let windows = [create(MAIN)?, create("pill")?, create("tray")?];
+    // Owning the dock's windows keeps the strip behind them: a click on it
+    // would otherwise bring it in front, and it would swallow all the rest.
+    let strip = create("strip", null_mut())?;
+    let windows = [
+        create(MAIN, strip)?,
+        create("pill", strip)?,
+        create("tray", strip)?,
+    ];
     let look = Look::load();
     SIZE.store(look.size, Ordering::Relaxed);
     // Kept up to date in case the program has moved.
@@ -1408,9 +1618,10 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
     preview::create()?;
     DOCK.with_borrow_mut(|d| {
         d.windows = windows.map(|w| w as isize);
+        d.strip = strip as isize;
         d.tray_window = tray_window as isize;
         d.look = look;
-        d.pins = apps::pins();
+        d.pins = pins::load();
         d.look_around();
         d.draw();
     });
@@ -1419,6 +1630,9 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
     }
     // SAFETY: our own windows and timers, and an ordinary message loop.
     unsafe {
+        place_strip(strip);
+        ShowWindow(strip, SW_SHOWNOACTIVATE);
+        DragAcceptFiles(windows[BAR], 1);
         ShowWindow(windows[BAR], SW_SHOWNOACTIVATE);
         ShowWindow(windows[PILL_WINDOW], SW_SHOWNOACTIVATE);
         SetTimer(windows[BAR], LOOK, 100, None);
@@ -1441,6 +1655,7 @@ pub fn run(seconds: Option<u64>) -> io::Result<()> {
         windows.iter().for_each(|&w| {
             DestroyWindow(w);
         });
+        DestroyWindow(strip);
     }
     Ok(())
 }

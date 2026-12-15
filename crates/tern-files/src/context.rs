@@ -54,6 +54,9 @@ enum Do {
     EmptyBin,
     ExtractAll,
     Open,
+    Preview,
+    RunAsAdmin(PathBuf),
+    Shortcut(PathBuf),
     NewTab(PathBuf),
     NewWindow(PathBuf),
     OpenWith(PathBuf),
@@ -259,6 +262,23 @@ impl Files {
             }
         };
         line(ui, icon::OPEN, "Open", "Enter", one, Do::Open);
+        line(ui, icon::PICTURE, "Quick look", "Space", one, Do::Preview);
+        let ends = |wanted: &[&str]| {
+            first
+                .extension()
+                .is_some_and(|e| wanted.iter().any(|w| e.eq_ignore_ascii_case(w)))
+        };
+        if one && !folder && ends(&["exe", "lnk", "bat", "cmd", "msi"]) {
+            let run = Do::RunAsAdmin(first.clone());
+            line(ui, icon::LOCK, "Run as administrator", "", true, run);
+        }
+        if one
+            && ends(&["lnk"])
+            && let Some(target) = shell::target_of(&first).ok().filter(|t| t.exists())
+        {
+            let location = Do::OpenLocation(target);
+            line(ui, icon::FOLDER, "Open target location", "", true, location);
+        }
         if folder {
             let tab = Do::NewTab(first.clone());
             line(ui, icon::OPEN, "Open in new tab", "", true, tab);
@@ -299,6 +319,10 @@ impl Files {
             Do::CopyPath,
         );
         line(ui, icon::ARCHIVE, "Compress to ZIP", "", here, Do::Zip);
+        if one {
+            let link = Do::Shortcut(first.clone());
+            line(ui, icon::LINK, "Create shortcut", "", here, link);
+        }
         let zipped = one
             && first
                 .extension()
@@ -423,6 +447,19 @@ impl Files {
             Do::Open => {
                 if let Some(index) = self.selection.lead() {
                     self.open(index, ctx);
+                }
+            }
+            Do::Preview => self.toggle_peek(),
+            Do::RunAsAdmin(file) => {
+                // Saying no to Windows' question also reports an error.
+                let _ = shell::run_as_admin(self.owner, &file);
+            }
+            Do::Shortcut(item) => {
+                if let Some(folder) = item.parent() {
+                    if let Err(err) = shell::shortcut(&item, folder) {
+                        self.message = Some(err.message());
+                    }
+                    self.refresh(ctx);
                 }
             }
             Do::NewTab(folder) => self.new_tab(folder, true, ctx),

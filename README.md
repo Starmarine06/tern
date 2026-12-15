@@ -2,9 +2,17 @@
 
 A file manager and dock for Windows 11, written in Rust.
 
-Tern is early and unsigned. Explorer stays your Windows shell, and there is no
-installer yet. [PARITY.md](PARITY.md) lists what Explorer does that Tern does
-not.
+Tern is early and unsigned, so Windows SmartScreen may warn about the installer.
+Explorer stays your Windows shell. [PARITY.md](PARITY.md) lists what Explorer
+does that Tern does not.
+
+## Install
+
+Download `TernSetup.exe` from the [latest release](https://github.com/Starmarine06/tern/releases/latest).
+It needs no admin rights and offers two choices: open folders and Win+E in Tern,
+and swap the taskbar for the dock. It also installs the latest
+[Blinkseek](https://github.com/Starmarine06/Spotlight/releases/latest), which the
+dock's Search opens. Uninstalling puts Explorer and the taskbar back.
 
 ## File manager
 
@@ -43,7 +51,8 @@ You need Windows 11 and a current [Rust toolchain](https://rustup.rs).
 cargo build --release
 ```
 
-The programs are in `target\release`.
+The programs are in `target\release`. `packaging\build-setup.ps1` builds `dist\TernSetup.exe`
+(needs Inno Setup 6 and the GitHub CLI).
 
 | Command | What it does |
 | --- | --- |

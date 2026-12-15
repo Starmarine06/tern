@@ -69,6 +69,7 @@ enum Do {
     Delete,
     Zip,
     Extract(PathBuf),
+    ExtractRemove(PathBuf),
     Pin(PathBuf),
     Unpin(PathBuf),
     Terminal(PathBuf),
@@ -330,6 +331,8 @@ impl Files {
         if zipped {
             let extract = Do::Extract(first.clone());
             line(ui, icon::OPEN, "Extract all", "", here, extract);
+            let consume = Do::ExtractRemove(first.clone());
+            line(ui, icon::OPEN, "Extract and remove zip", "", here, consume);
         }
         divider(ui);
         line(ui, icon::LOCK, "Who's using this?", "", true, Do::WhosUsing);
@@ -483,6 +486,7 @@ impl Files {
             Do::Delete => self.delete(false, ctx),
             Do::Zip => self.compress(ctx),
             Do::Extract(archive) => self.extract(archive, ctx),
+            Do::ExtractRemove(archive) => self.extract_remove(archive, ctx),
             Do::Pin(folder) => {
                 self.settings.pins.push(folder);
                 self.save_settings();

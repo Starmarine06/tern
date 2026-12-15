@@ -404,6 +404,17 @@ impl Files {
         self.task(name, ctx, move || shell::extract(&archive, &into));
     }
 
+    /// Unpacks the zip into a new folder, taking each file out of the zip as it
+    /// goes so no spare disk space is needed.
+    pub fn extract_remove(&mut self, archive: PathBuf, ctx: &egui::Context) {
+        let Some(folder) = self.folder() else { return };
+        let name = tern_core::unique_name(&self.entries, &Self::stem(&archive), "");
+        let into = folder.join(&name);
+        self.task(name, ctx, move || {
+            tern_core::consume::extract_and_remove(&archive, &into).map(|_| ())
+        });
+    }
+
     /// Explorer's own menu for the selection, or for `folder` itself.
     pub fn more_options(&mut self, folder_itself: bool, ctx: &egui::Context) {
         let items = if folder_itself {

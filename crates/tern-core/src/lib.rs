@@ -1,6 +1,7 @@
 //! Folder listing, sorting and filtering, with no UI code.
 
 pub mod archive;
+pub mod consume;
 pub mod fastcopy;
 pub mod recycle;
 pub mod rename;

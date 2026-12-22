@@ -9,7 +9,7 @@ use windows::Win32::System::DataExchange::{
     SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
 use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
 use windows::core::{Result, w};
 
@@ -132,6 +132,28 @@ pub fn files() -> Option<(Vec<PathBuf>, bool)> {
                 cut
             });
         Some((files, cut))
+    }
+}
+
+/// The plain text on the clipboard, if there is any.
+pub fn text() -> Option<String> {
+    let _open = Open::new().ok()?;
+    // SAFETY: the clipboard is open; the block is only read while locked, up
+    // to its own terminating zero.
+    unsafe {
+        let block = HGLOBAL(GetClipboardData(u32::from(CF_UNICODETEXT.0)).ok()?.0);
+        let at = GlobalLock(block).cast::<u16>();
+        if at.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while at.add(len).read_unaligned() != 0 {
+            len += 1;
+        }
+        let units = std::slice::from_raw_parts(at, len);
+        let text = String::from_utf16_lossy(units);
+        let _ = GlobalUnlock(block);
+        Some(text)
     }
 }
 

@@ -1076,3 +1076,88 @@ fn a_folder_grouped_by_date_has_headings_that_fold() {
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn pasted_addresses_lose_quotes_and_extra_lines() {
+    use crate::address::clean_pasted;
+    assert_eq!(clean_pasted("\"C:\\a b\\c.txt\"\r\n"), "C:\\a b\\c.txt");
+    assert_eq!(clean_pasted("\n  D:\\x  \nsecond"), "D:\\x");
+    assert_eq!(clean_pasted("   "), "");
+}
+
+#[test]
+fn the_address_bar_pastes_what_is_typed_into_it() {
+    let root = std::env::temp_dir().join(format!("tern-ui-paste-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let mut harness = open_in(&root);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    harness.step();
+    harness.step();
+    // A pasted line with quotes and a trailing newline lands as a tidy address.
+    harness.state_mut().1.path_text.clear();
+    harness.event(egui::Event::Paste("\"C:\\Windows\"\r\n".into()));
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().1.path_text, "C:\\Windows");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_preview_pane_shows_inside_folders_zips_and_binary_files() {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("tern-ui-inside-{}", std::process::id()));
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/inner-note.txt"), "hi").unwrap();
+    {
+        let mut zip = zip::ZipWriter::new(fs::File::create(root.join("pack.zip")).unwrap());
+        zip.start_file("packed-file.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"data").unwrap();
+        zip.finish().unwrap();
+    }
+    fs::write(root.join("blob.dat"), [0u8, 1, 2, 0x41, 0x42]).unwrap();
+    fs::write(root.join("data.json"), "{\"name\":\"tern\",\"list\":[1,2,3],\"padding\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}").unwrap();
+    let mut harness = open_in(&root);
+    harness.state_mut().1.settings.preview = true;
+    harness.step();
+
+    harness.get_by_label("docs").click();
+    for _ in 0..200 {
+        harness.step();
+        if harness.query_all_by_label("inner-note.txt").count() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(harness.query_all_by_label("inner-note.txt").count() > 0);
+    harness.get_by_label("pack.zip").click();
+    for _ in 0..200 {
+        harness.step();
+        if harness.query_all_by_label("packed-file.txt").count() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(harness.query_all_by_label("packed-file.txt").count() > 0);
+    harness.get_by_label("blob.dat").click();
+    settle(&mut harness);
+    // The hex dump has the offset in front of the bytes.
+    for _ in 0..600 {
+        harness.step();
+        if harness.query_all_by_label_contains("000000").count() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(harness.query_all_by_label_contains("000000").count() > 0);
+    harness.get_by_label("data.json").click();
+    for _ in 0..600 {
+        harness.step();
+        if harness.query_all_by_label_contains("\"list\": [").count() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(harness.query_all_by_label_contains("\"list\": [").count() > 0);
+    fs::remove_dir_all(&root).unwrap();
+}

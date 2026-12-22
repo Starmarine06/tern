@@ -7,14 +7,13 @@ use eframe::egui::{self, Key, Modifiers, Ui, Vec2, vec2};
 use tern_core::{Cloud, Entry, Kind, human_size};
 use tern_ui::palette;
 
+use crate::inside::{self, Info, contents};
 use crate::preview::{self, is_document};
 use crate::view::kind_icon;
 use crate::{Files, Page};
 
 /// The most of a text file that is read.
 const TEXT: u64 = 256 * 1024;
-/// The most entries of a folder that are listed.
-const LISTED: usize = 500;
 /// The longest side asked of Windows for a picture.
 const SHARP: u32 = 2048;
 
@@ -26,6 +25,7 @@ pub struct Peek {
     /// A folder's contents: name, whether a folder, size.
     listing: Vec<(String, bool, u64)>,
     text: preview::Text,
+    look: inside::Look,
 }
 
 impl Default for Peek {
@@ -36,31 +36,11 @@ impl Default for Peek {
             offset: Vec2::ZERO,
             listing: Vec::new(),
             text: preview::Text::reading(TEXT),
+            look: Default::default(),
         }
     }
 }
 
-/// What is inside a folder: folders first, then by name.
-fn contents(folder: &Path) -> Vec<(String, bool, u64)> {
-    let Ok(read) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut found: Vec<_> = read
-        .flatten()
-        .take(LISTED)
-        .map(|entry| {
-            let info = entry.metadata().ok();
-            let folder = info.as_ref().is_some_and(std::fs::Metadata::is_dir);
-            let size = info.map_or(0, |i| i.len());
-            let name = entry.file_name().to_string_lossy().into_owned();
-            (name, folder, size)
-        })
-        .collect();
-    found.sort_by_key(|(name, folder, _)| (!folder, name.to_lowercase()));
-    found
-}
-
-/// The size that fits `full` inside `room` without enlarging it.
 fn fitted(full: Vec2, room: Vec2) -> Vec2 {
     let scale = (room.x / full.x.max(1.0))
         .min(room.y / full.y.max(1.0))
@@ -226,13 +206,38 @@ impl Files {
         if rich && is_document(path) {
             return self.document_preview(ui, path, 0.0);
         }
-        if matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other) {
-            let text = self
-                .peek
-                .as_mut()
-                .and_then(|peek| peek.text.get(path, entry.modified, &ctx).map(str::to_owned));
-            if let Some(text) = text {
-                return Self::peek_text(ui, &text, entry.size);
+        // The inside of a zip.
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            && let Some(peek) = self.peek.as_mut()
+            && let Some(Info::Archive(found)) = peek.look.get(path, false, entry.modified, &ctx)
+        {
+            let found = found.clone();
+            return inside::paint_items(ui, &found, None, p);
+        }
+        // An SVG is drawn if Windows can, and shown as its markup if not.
+        let svg = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        let drawn = svg && self.picture(path, entry.modified, SHARP, false).is_some();
+        if !drawn && (svg || matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other)) {
+            let body = self.peek.as_mut().and_then(|peek| {
+                peek.text
+                    .get(path, entry.modified, &ctx)
+                    .filter(|b| !b.binary || entry.kind() == Kind::Other)
+                    .map(|b| (b.lines.clone(), b.binary))
+            });
+            if let Some((lines, binary)) = body {
+                let note = if binary {
+                    Some("Binary file. Showing the first 1 KB".to_owned())
+                } else {
+                    (entry.size > TEXT).then(|| format!("Showing the first {}", human_size(TEXT)))
+                };
+                if let Some(note) = note {
+                    ui.label(egui::RichText::new(note).small().color(p.muted));
+                }
+                return inside::paint_lines(ui, &lines, !binary, 12.0, None, p);
             }
         }
         let (area, response) = ui.allocate_exact_size(
@@ -275,53 +280,9 @@ impl Files {
 
     fn peek_folder(&mut self, ui: &mut Ui) {
         let p = palette(ui.ctx());
-        let Some(peek) = &self.peek else {
-            return;
-        };
-        let count = peek.listing.len();
-        let items = match count {
-            1 => "1 item".to_owned(),
-            LISTED => format!("{count} or more items"),
-            _ => format!("{count} items"),
-        };
-        ui.label(egui::RichText::new(items).color(p.muted));
-        let height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show_rows(ui, height, count, |ui, range| {
-                for (name, folder, size) in &peek.listing[range] {
-                    let kind = tern_core::kind_of(name, *folder);
-                    let (symbol, color) = kind_icon(kind, p);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(symbol).color(color));
-                        ui.label(name.as_str());
-                        if !folder {
-                            ui.label(egui::RichText::new(human_size(*size)).color(p.muted));
-                        }
-                    });
-                }
-            });
-    }
-
-    /// Text and code, numbered and not wrapped. Only the lines in view are laid out.
-    fn peek_text(ui: &mut Ui, text: &str, full: u64) {
-        let p = palette(ui.ctx());
-        let lines: Vec<&str> = text.lines().collect();
-        if full > TEXT {
-            let note = format!("Showing the first {}", human_size(TEXT));
-            ui.label(egui::RichText::new(note).small().color(p.muted));
+        if let Some(peek) = &self.peek {
+            inside::paint_items(ui, &peek.listing, None, p);
         }
-        let font = egui::FontId::monospace(12.0);
-        let height = ui.ctx().fonts_mut(|f| f.row_height(&font));
-        let digits = lines.len().max(1).ilog10() as usize + 1;
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show_rows(ui, height, lines.len(), |ui, range| {
-                for n in range {
-                    let line = format!("{:>digits$}  {}", n + 1, lines[n]);
-                    ui.add(egui::Label::new(egui::RichText::new(line).font(font.clone())).extend());
-                }
-            });
     }
 }
 

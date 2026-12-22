@@ -8,6 +8,7 @@ mod grid;
 mod group;
 mod icons;
 mod input;
+mod inside;
 mod list;
 mod pages;
 mod peek;
@@ -164,6 +165,7 @@ struct Files {
     thumbs: thumbs::Thumbs,
     pictures: HashMap<thumbs::Key, Picture>,
     text_preview: preview::Text,
+    look: inside::Look,
     /// The quick look, while it is open.
     peek: Option<peek::Peek>,
     /// The archive and folder within it, when looking inside a zip.
@@ -266,6 +268,7 @@ impl Files {
             thumbs: thumbs::Thumbs::new(move || wake.request_repaint()),
             pictures: HashMap::new(),
             text_preview: preview::Text::default(),
+            look: Default::default(),
             peek: None,
             zip: None,
             labels: HashMap::new(),

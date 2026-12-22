@@ -50,8 +50,7 @@ fn read_index(file: &mut fs::File) -> io::Result<Index> {
     let eocd = (0..tail.len().saturating_sub(21))
         .rev()
         .find(|&i| {
-            u32_at(&tail, i) == EOCD_SIG
-                && i + 22 + u16_at(&tail, i + 20) as usize <= tail.len()
+            u32_at(&tail, i) == EOCD_SIG && i + 22 + u16_at(&tail, i + 20) as usize <= tail.len()
         })
         .ok_or_else(|| bad("no end-of-archive record"))?;
     // Some tools (tar) pad after the end record; that padding is dropped.
@@ -106,7 +105,12 @@ fn read_index(file: &mut fs::File) -> io::Result<Index> {
 }
 
 /// Writes `records` and a fresh end record at `at`, then cuts the file there.
-fn write_index(file: &mut fs::File, at: u64, index: &Index, records: &[&Vec<u8>]) -> io::Result<()> {
+fn write_index(
+    file: &mut fs::File,
+    at: u64,
+    index: &Index,
+    records: &[&Vec<u8>],
+) -> io::Result<()> {
     let size: u64 = records.iter().map(|r| r.len() as u64).sum();
     let count = records.len() as u64;
     let mut out = Vec::with_capacity(size as usize + 128);
@@ -166,7 +170,10 @@ pub fn extract_and_remove(archive: &Path, into: &Path) -> io::Result<usize> {
 }
 
 fn run(archive: &Path, into: &Path, batch_bytes: u64, limit: usize) -> io::Result<usize> {
-    let mut rw = fs::OpenOptions::new().read(true).write(true).open(archive)?;
+    let mut rw = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(archive)?;
     let index = read_index(&mut rw)?;
     let mut zip = ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
     if zip.len() != index.records.len() {
@@ -178,10 +185,16 @@ fn run(archive: &Path, into: &Path, batch_bytes: u64, limit: usize) -> io::Resul
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i).map_err(io::Error::other)?;
         if f.encrypted() {
-            return Err(io::Error::other(format!("{} is password protected", f.name().unwrap_or_default())));
+            return Err(io::Error::other(format!(
+                "{} is password protected",
+                f.name().unwrap_or_default()
+            )));
         }
         let Some(name) = f.enclosed_name() else {
-            return Err(io::Error::other(format!("{} has an unsafe path", f.name().unwrap_or_default())));
+            return Err(io::Error::other(format!(
+                "{} has an unsafe path",
+                f.name().unwrap_or_default()
+            )));
         };
         if !f.is_dir() && into.join(&name).exists() {
             return Err(io::Error::new(
@@ -268,7 +281,8 @@ mod tests {
         let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
         for (name, size) in files {
             if name.ends_with('/') {
-                zip.add_directory(*name, SimpleFileOptions::default()).unwrap();
+                zip.add_directory(*name, SimpleFileOptions::default())
+                    .unwrap();
             } else {
                 zip.start_file(*name, SimpleFileOptions::default()).unwrap();
                 let body: Vec<u8> = (0..*size).map(|i| (i % 251) as u8).collect();
@@ -360,7 +374,10 @@ mod tests {
         let mut f = fs::OpenOptions::new().append(true).open(&zip).unwrap();
         f.write_all(&[0; 5000]).unwrap();
         drop(f);
-        assert_eq!(extract_and_remove(&zip, &root.join("out")).unwrap(), FILES.len());
+        assert_eq!(
+            extract_and_remove(&zip, &root.join("out")).unwrap(),
+            FILES.len()
+        );
         assert!(!zip.exists());
         fs::remove_dir_all(root).unwrap();
     }

@@ -56,7 +56,14 @@ pub fn create(name: &str, program: &Path, arguments: &str) -> io::Result<()> {
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
     std::fs::write(&file, bytes)?;
-    let made = schtasks(&["/Create", "/TN", name, "/XML", &file.display().to_string(), "/F"]);
+    let made = schtasks(&[
+        "/Create",
+        "/TN",
+        name,
+        "/XML",
+        &file.display().to_string(),
+        "/F",
+    ]);
     let _ = std::fs::remove_file(&file);
     if made? {
         Ok(())

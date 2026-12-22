@@ -1,9 +1,9 @@
-# Where things stand (15 Dec 2026)
+# Where things stand (22 Dec 2026)
 
-**Tern 0.1.0 is released** and nothing is in progress. The tree is clean and
+**Tern 0.2.0 is released** and nothing is in progress. The tree is clean and
 matches `master`. Start a feature or a fix from here.
 
-- Tern: https://github.com/Starmarine06/tern/releases/tag/v0.1.0
+- Tern: https://github.com/Starmarine06/tern/releases/tag/v0.2.0
 - Blinkseek 2.0.0 (the dock's Search): https://github.com/Starmarine06/Spotlight/releases/tag/v2.0.0
 
 ## Layout
@@ -48,7 +48,7 @@ colour picker.
   appears while Start is open can be missed.
 - Opening Start puts Windows' taskbar in a higher layer until a window is clicked.
 - Some programs start `explorer.exe` directly and still open Explorer.
-- Space-preview works only inside Tern. SVG and animated GIF are not shown properly.
+- Space-preview works only inside Tern. An SVG shows as its markup when Windows has no picture for it, and an animated GIF shows only its first frame.
 - Blinkseek has no Store listing yet, so without it the dock asks once and
   falls back to Windows Search. Swap the link in `dock.rs` once there is one.
 - The installer is unsigned, so SmartScreen warns.

@@ -32,6 +32,8 @@ pub struct Address {
     looking: Option<Receiver<Vec<Choice>>>,
     /// A drop-down from a breadcrumb or the right-click menu.
     menu: Option<Menu>,
+    /// The open menu is the edit menu of the typed address.
+    edit_menu: bool,
 }
 
 struct Menu {
@@ -48,6 +50,37 @@ enum Action {
     Edit,
     NewTab(PathBuf),
     Terminal(PathBuf),
+    /// Edit-menu actions on the text being typed.
+    Cut,
+    CopySelected,
+    Paste,
+    PasteAndGo,
+    SelectAll,
+    /// Goes to an address taken from the clipboard.
+    GoTyped(String),
+}
+
+/// What the clipboard should put in the address bar: the first line, without
+/// the quotes Explorer's "Copy as path" wraps around it.
+pub fn clean_pasted(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    line.unwrap_or_default().trim_matches('"').trim().to_owned()
+}
+
+/// The address on the clipboard: text, or else the first copied file.
+fn clipboard_address() -> Option<String> {
+    let text = tern_win::clipboard::text()
+        .map(|t| clean_pasted(&t))
+        .filter(|t| !t.is_empty());
+    text.or_else(|| {
+        tern_win::clipboard::files()
+            .and_then(|(files, _)| files.into_iter().next())
+            .map(|f| f.display().to_string())
+    })
+}
+
+fn address_id() -> egui::Id {
+    egui::Id::unique("tern-address")
 }
 
 impl Address {
@@ -222,7 +255,27 @@ impl Files {
             self.address.made_for = Some(self.path_text.clone());
         }
 
-        let id = egui::Id::unique("tern-address");
+        let id = address_id();
+        // Pasted text is tidied, and copied files paste as their path.
+        ctx.input_mut(|i| {
+            let mut pasted = false;
+            for event in &mut i.events {
+                if let egui::Event::Paste(text) = event {
+                    *text = clean_pasted(text);
+                    pasted = true;
+                }
+            }
+            let asked = i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
+                    if modifiers.command && !modifiers.shift)
+            });
+            if asked
+                && !pasted
+                && let Some(address) = clipboard_address()
+            {
+                i.events.push(egui::Event::Paste(address));
+            }
+        });
         let edit = egui::TextEdit::singleline(&mut self.path_text)
             .id(id)
             .lock_focus(true)
@@ -260,6 +313,11 @@ impl Files {
                     egui::text::CCursor::new(end),
                 )));
             state.store(&ctx, id);
+        }
+        if edit.secondary_clicked()
+            && let Some(at) = ctx.input(|i| i.pointer.interact_pos())
+        {
+            self.edit_items(at, &ctx);
         }
         self.suggest(&ctx);
 
@@ -303,7 +361,11 @@ impl Files {
         if let Some(choice) = clicked {
             return self.accept(&choice, &ctx);
         }
-        if edit.lost_focus() && !over_list {
+        // The edit menu takes focus when clicked; the bar stays open for it.
+        if edit.lost_focus()
+            && !over_list
+            && !(self.address.menu.is_some() && self.address.edit_menu)
+        {
             let enter = ctx.input(|i| i.key_pressed(Key::Enter));
             self.editing_path = false;
             self.address.close();
@@ -349,6 +411,102 @@ impl Files {
         });
     }
 
+    /// The right-click menu while typing an address.
+    fn edit_items(&mut self, at: Pos2, ctx: &egui::Context) {
+        let selected = self.selected_text(ctx).is_some();
+        let has_clip = clipboard_address().is_some();
+        let mut items = Vec::new();
+        if selected {
+            items.push((icon::CUT, "Cut".to_owned(), Action::Cut));
+            items.push((icon::COPY, "Copy".to_owned(), Action::CopySelected));
+        }
+        if has_clip {
+            items.push((icon::PASTE, "Paste".to_owned(), Action::Paste));
+            items.push((icon::OPEN, "Paste and go".to_owned(), Action::PasteAndGo));
+        }
+        items.push((icon::SELECT_ALL, "Select all".to_owned(), Action::SelectAll));
+        self.address.edit_menu = true;
+        self.address.menu = Some(Menu {
+            at,
+            items,
+            loading: None,
+        });
+    }
+
+    /// The selected range of the address, as character positions.
+    fn selection(&self, ctx: &egui::Context) -> Option<(usize, usize)> {
+        let range = egui::TextEdit::load_state(ctx, address_id())?
+            .cursor
+            .char_range()?;
+        let (a, b) = (range.primary.index.0, range.secondary.index.0);
+        (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    fn selected_text(&self, ctx: &egui::Context) -> Option<String> {
+        let (from, to) = self.selection(ctx)?;
+        Some(self.path_text.chars().skip(from).take(to - from).collect())
+    }
+
+    /// Puts the cursor at a character position, or selects a range.
+    fn place_cursor(&self, ctx: &egui::Context, from: usize, to: usize) {
+        let id = address_id();
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(from),
+                egui::text::CCursor::new(to),
+            )));
+        state.store(ctx, id);
+    }
+
+    /// Cut, copy, paste and select all on the address being typed.
+    fn edit_action(&mut self, action: Action, ctx: &egui::Context) {
+        let length = self.path_text.chars().count();
+        let (from, to) = self.selection(ctx).unwrap_or_else(|| {
+            // With nothing selected the cursor is the place to paste at.
+            let at = egui::TextEdit::load_state(ctx, address_id())
+                .and_then(|s| s.cursor.char_range())
+                .map_or(length, |r| r.primary.index.0.min(length));
+            (at, at)
+        });
+        let splice = |text: &str, with: &str| {
+            let before: String = text.chars().take(from).collect();
+            let after: String = text.chars().skip(to).collect();
+            (
+                format!("{before}{with}{after}"),
+                before.chars().count() + with.chars().count(),
+            )
+        };
+        match action {
+            Action::Cut | Action::CopySelected => {
+                if let Some(chosen) = self.selected_text(ctx) {
+                    ctx.copy_text(chosen);
+                    if matches!(action, Action::Cut) {
+                        let (text, at) = splice(&self.path_text, "");
+                        self.path_text = text;
+                        self.place_cursor(ctx, at, at);
+                    }
+                }
+            }
+            Action::Paste | Action::PasteAndGo => {
+                if let Some(address) = clipboard_address() {
+                    if matches!(action, Action::PasteAndGo) {
+                        self.path_text = address;
+                        self.editing_path = false;
+                        self.address.close();
+                        return self.go_to_typed(ctx);
+                    }
+                    let (text, at) = splice(&self.path_text, &address);
+                    self.path_text = text;
+                    self.place_cursor(ctx, at, at);
+                }
+            }
+            Action::SelectAll => self.place_cursor(ctx, 0, length),
+            _ => {}
+        }
+    }
+
     fn context_items(&mut self, at: Pos2) {
         let shown = self
             .folder()
@@ -362,6 +520,16 @@ impl Files {
                 Action::NewTab(self.dir.clone()),
             ),
         ];
+        if let Some(address) = clipboard_address() {
+            items.insert(
+                1,
+                (
+                    icon::PASTE,
+                    "Paste and go".to_owned(),
+                    Action::GoTyped(address),
+                ),
+            );
+        }
         if let Some(folder) = self.folder() {
             items.push((
                 icon::TERMINAL,
@@ -437,12 +605,30 @@ impl Files {
                         .interact_pos()
                         .is_some_and(|at| !shown.response.rect.contains(at)))
         });
+        if chosen.is_some() || dismissed {
+            self.address.edit_menu = false;
+        }
         if let Some(action) = chosen {
             self.address.menu = None;
             match action {
                 Action::Go(to) => self.go(to, ctx),
                 Action::Copy(address) => ctx.copy_text(address),
                 Action::Edit => self.edit_path(),
+                Action::GoTyped(address) => {
+                    self.path_text = address;
+                    self.go_to_typed(ctx);
+                }
+                edit @ (Action::Cut
+                | Action::CopySelected
+                | Action::Paste
+                | Action::PasteAndGo
+                | Action::SelectAll) => {
+                    self.edit_action(edit, ctx);
+                    // Back into the box, with its selection kept.
+                    if self.editing_path {
+                        ctx.memory_mut(|m| m.request_focus(address_id()));
+                    }
+                }
                 Action::NewTab(folder) => self.new_tab(folder, true, ctx),
                 Action::Terminal(folder) => {
                     if let Err(err) = tern_win::shell::terminal(&folder) {
@@ -452,6 +638,9 @@ impl Files {
             }
         } else if dismissed {
             self.address.menu = None;
+            if self.editing_path {
+                ctx.memory_mut(|m| m.request_focus(address_id()));
+            }
         }
     }
 

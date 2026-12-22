@@ -233,7 +233,14 @@ impl Files {
 
     /// Where tab `n` is drawn. It slides to its slot when tabs move, open or
     /// close, and while it is being dragged it sticks to the pointer.
-    fn glide(&self, ui: &Ui, response: &egui::Response, slot: Rect, n: usize, follow: bool) -> Rect {
+    fn glide(
+        &self,
+        ui: &Ui,
+        response: &egui::Response,
+        slot: Rect,
+        n: usize,
+        follow: bool,
+    ) -> Rect {
         let ctx = ui.ctx();
         let id = ui.scope_id().with(("tab-glide", self.tabs[n].id));
         let pointer = ctx.input(|i| i.pointer.interact_pos());

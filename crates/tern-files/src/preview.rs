@@ -10,11 +10,12 @@ use tern_core::{Kind, human_size};
 use tern_ui::{icon, palette};
 use tern_win::previewer::can_preview;
 
+use crate::inside::{self, Info, Line};
 use crate::view::kind_icon;
 use crate::{Files, Page};
 
 /// The most of a text file that is read.
-const HEAD: u64 = 6 * 1024;
+const HEAD: u64 = 24 * 1024;
 
 /// How long a selection must rest before a document is loaded.
 const REST: Duration = Duration::from_millis(250);
@@ -58,8 +59,15 @@ pub struct Text {
     /// The most of the file that is read.
     limit: u64,
     of: Option<(PathBuf, Option<SystemTime>)>,
-    text: Option<String>,
-    loading: Option<Receiver<Option<String>>>,
+    text: Option<Body>,
+    loading: Option<Receiver<Option<Body>>>,
+}
+
+/// The start of a file, ready to draw.
+pub(crate) struct Body {
+    pub(crate) lines: Vec<Line>,
+    /// A hex dump rather than text.
+    pub(crate) binary: bool,
 }
 
 impl Default for Text {
@@ -68,18 +76,60 @@ impl Default for Text {
     }
 }
 
-/// The beginning of a file, or `None` if it looks binary.
-fn head(path: &Path, limit: u64) -> Option<String> {
+/// Text in UTF-16 with a byte order mark, as Notepad and PowerShell write it.
+fn utf16(bytes: &[u8]) -> Option<String> {
+    let big = match bytes.get(..2)? {
+        [0xFF, 0xFE] => false,
+        [0xFE, 0xFF] => true,
+        _ => return None,
+    };
+    let units: Vec<u16> = bytes[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| {
+            if big {
+                u16::from_be_bytes(pair)
+            } else {
+                u16::from_le_bytes(pair)
+            }
+        })
+        .collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// The beginning of a file as coloured lines, or a hex dump if it is binary.
+fn head(path: &Path, limit: u64) -> Option<Body> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
         .take(limit)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let text = match utf16(&bytes) {
+        Some(text) => text,
+        None if bytes.contains(&0) => {
+            bytes.truncate(1024);
+            return Some(Body {
+                lines: inside::hex_dump(&bytes),
+                binary: true,
+            });
+        }
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    let text = if extension == "json" && text.lines().count() <= 3 && text.len() > 80 {
+        inside::tidy_json(&text)
+    } else {
+        text
+    };
+    Some(Body {
+        lines: inside::tokenise(&text, &extension),
+        binary: false,
+    })
 }
 
 impl Text {
@@ -97,7 +147,7 @@ impl Text {
         path: &Path,
         modified: Option<SystemTime>,
         ctx: &egui::Context,
-    ) -> Option<&str> {
+    ) -> Option<&Body> {
         let wanted = Some((path.to_path_buf(), modified));
         if self.of != wanted {
             let (tx, rx) = channel();
@@ -115,7 +165,7 @@ impl Text {
             self.text = text;
             self.loading = None;
         }
-        self.text.as_deref()
+        self.text.as_ref()
     }
 }
 
@@ -392,43 +442,75 @@ impl Files {
         }
         if rich && matches!(entry.kind(), Kind::Video | Kind::Music) {
             self.media_preview(ui, &path, &entry);
-            self.details(ui, &path, &entry);
+            self.details(ui, &path, &entry, None);
             return;
         }
         if rich && is_document(&path) {
             self.document_preview(ui, &path, 170.0);
-            self.details(ui, &path, &entry);
+            self.details(ui, &path, &entry, None);
             return;
         }
-        let text = (!online
-            && !inside
-            && matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other))
-        .then(|| {
-            let ctx = ui.ctx().clone();
-            self.text_preview
-                .get(&path, entry.modified, &ctx)
-                .map(str::to_owned)
-        })
-        .flatten();
-        if let Some(text) = text {
+        let extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let ctx = ui.ctx().clone();
+        let readable = !online && !inside;
+        // A picture's size, or what a folder or zip holds.
+        let info = readable
+            .then(|| self.look.get(&path, entry.is_dir, entry.modified, &ctx))
+            .flatten();
+        let mut dimensions = None;
+        let mut items = None;
+        match info {
+            Some(Info::Pixels(w, h)) => dimensions = Some((*w, *h)),
+            Some(Info::Folder(found) | Info::Archive(found)) => items = Some(found.clone()),
+            _ => {}
+        }
+        // An SVG is drawn if Windows can, and shown as its markup if not.
+        let svg = extension == "svg";
+        let sharp = (readable && svg)
+            .then(|| self.picture(&path, entry.modified, 512, false))
+            .flatten();
+        let wants_text = readable
+            && sharp.is_none()
+            && !entry.is_dir
+            && (svg || matches!(entry.kind(), Kind::Document | Kind::Code | Kind::Other));
+        let body = wants_text
+            .then(|| {
+                self.text_preview
+                    .get(&path, entry.modified, &ctx)
+                    .filter(|b| !b.binary || entry.kind() == Kind::Other)
+                    .map(|b| b.lines.clone())
+            })
+            .flatten();
+        if let Some(lines) = body {
             egui::Frame::new()
                 .fill(p.window)
                 .corner_radius(8)
                 .inner_margin(10)
                 .show(ui, |ui| {
                     ui.set_width(width - 20.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            let code = egui::RichText::new(text).monospace().size(11.0);
-                            ui.add(egui::Label::new(code).wrap());
-                        });
+                    inside::paint_lines(ui, &lines, false, 11.0, Some(280.0), p);
+                });
+        } else if let Some(items) = items {
+            egui::Frame::new()
+                .fill(p.window)
+                .corner_radius(8)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_width(width - 20.0);
+                    inside::paint_items(ui, &items, Some(280.0), p);
                 });
         } else {
             let (area, _) = ui.allocate_exact_size(vec2(width, 220.0), egui::Sense::hover());
-            let large = (!online && !inside)
-                .then(|| self.picture(&path, entry.modified, 512, false))
-                .flatten();
+            let large = if sharp.is_some() {
+                sharp
+            } else {
+                readable
+                    .then(|| self.picture(&path, entry.modified, 512, false))
+                    .flatten()
+            };
             if let Some(texture) = large {
                 let full = texture.resolution_vec2();
                 let scale = (area.width() / full.x).min(area.height() / full.y).min(1.0);
@@ -447,10 +529,16 @@ impl Files {
                 );
             }
         }
-        self.details(ui, &path, &entry);
+        self.details(ui, &path, &entry, dimensions);
     }
 
-    fn details(&mut self, ui: &mut Ui, path: &Path, entry: &tern_core::Entry) {
+    fn details(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        entry: &tern_core::Entry,
+        dimensions: Option<(u32, u32)>,
+    ) {
         let p = palette(ui.ctx());
         let muted = |text: String| egui::RichText::new(text).small().color(p.muted);
         ui.add_space(10.0);
@@ -471,13 +559,15 @@ impl Files {
                 if !entry.is_dir {
                     row(ui, "Size", human_size(entry.size));
                 }
+                if let Some((w, h)) = dimensions {
+                    row(ui, "Dimensions", format!("{w} × {h}"));
+                }
                 if let Some(time) = entry.modified {
                     row(ui, "Modified", tern_win::locale::date_time(time));
                 }
                 if let Some(folder) = path.parent() {
                     row(ui, "Folder", folder.display().to_string());
                 }
-                // The thumbnail's own size is not the picture's, so no dimensions here.
             });
     }
 }

@@ -124,6 +124,83 @@ pub struct Look {
     pub accent: [u8; 3],
     /// Pure black instead of dark grey, for OLED screens.
     pub black: bool,
+    /// The dock's theme, when this window follows it.
+    pub theme: Option<Colours>,
+}
+
+/// The colours of a theme. Everything else is shaded from them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Colours {
+    pub background: [u8; 3],
+    pub accent: [u8; 3],
+    /// `None` picks black or white to suit the background.
+    pub text: Option<[u8; 3]>,
+}
+
+impl Colours {
+    pub fn is_light(self) -> bool {
+        let [r, g, b] = self.background.map(u32::from);
+        (r * 3 + g * 6 + b) / 10 > 140
+    }
+
+    /// Reads the dock's saved look, `dock.txt`.
+    pub fn from_dock(text: &str) -> Option<Self> {
+        let of = |key: &str| {
+            let value = text
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .find(|l| l.0 == key)?
+                .1;
+            if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
+            Some([r, g, b])
+        };
+        Some(Self {
+            background: of("color")?,
+            accent: of("accent").or_else(|| of("accent_shown"))?,
+            text: of("text"),
+        })
+    }
+}
+
+/// A palette shaded from a theme's colours.
+fn themed(colours: Colours) -> Palette {
+    let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    let light = colours.is_light();
+    let base = if light { LIGHT } else { DARK };
+    let window = rgb(colours.background);
+    let ink = if light {
+        Color32::from_rgb(0x10, 0x10, 0x14)
+    } else {
+        Color32::WHITE
+    };
+    // Words too close to the background would not show.
+    let text = colours
+        .text
+        .map(rgb)
+        .filter(|&t| apart(t, window) > 90)
+        .unwrap_or(base.text);
+    let accent = rgb(colours.accent);
+    Palette {
+        window,
+        surface: mix(window, ink, 0.04),
+        field: mix(window, ink, 0.09),
+        line: mix(window, ink, 0.14),
+        text,
+        muted: mix(text, window, 0.38),
+        hover: mix(window, ink, 0.08),
+        selected: mix(window, accent, 0.28),
+        accent,
+        ..base
+    }
+}
+
+/// Roughly how far apart two colours look.
+fn apart(a: Color32, b: Color32) -> u32 {
+    let part = |x: u8, y: u8, weight: u32| u32::from(x.abs_diff(y)) * weight;
+    (part(a.r(), b.r(), 3) + part(a.g(), b.g(), 6) + part(a.b(), b.b(), 1)) / 10
 }
 
 impl Default for Look {
@@ -131,6 +208,7 @@ impl Default for Look {
         Self {
             accent: ACCENTS[0].1,
             black: false,
+            theme: None,
         }
     }
 }
@@ -141,6 +219,9 @@ fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
 }
 
 fn tinted(theme: Theme, look: Look) -> Palette {
+    if let Some(colours) = look.theme {
+        return themed(colours);
+    }
     let mut p = match theme {
         Theme::Dark => DARK,
         Theme::Light => LIGHT,
@@ -275,5 +356,22 @@ pub fn app_icon() -> egui::IconData {
         rgba,
         width: SIZE,
         height: SIZE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_docks_theme() {
+        let text = "color=f4f1ec\naccent=auto\ntext=auto\naccent_shown=2f6fb0\n";
+        let colours = Colours::from_dock(text).unwrap();
+        assert!(colours.is_light());
+        assert_eq!(colours.accent, [0x2F, 0x6F, 0xB0]);
+        assert_eq!(colours.text, None);
+        assert_eq!(themed(colours).window, Color32::from_rgb(0xF4, 0xF1, 0xEC));
+        // A dock that has not saved since this was added.
+        assert_eq!(Colours::from_dock("color=221e2e\n"), None);
     }
 }

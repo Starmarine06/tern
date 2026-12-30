@@ -11,17 +11,36 @@
 
 #![windows_subsystem = "windows"]
 
+mod calendar;
 mod dock;
+mod extras;
 mod look;
 mod menu;
 mod motion;
+mod noticepanel;
 mod paint;
+mod panel;
 mod pins;
+mod place;
 mod preview;
+mod quicklinks;
+mod quickpanel;
+mod quiet;
+mod selfupdate;
 mod signin;
+mod snap;
+mod startmenu;
 mod strip;
 mod taskbar;
+mod taskview;
+mod themepanel;
+mod themes;
+mod tiles;
+mod toggles;
 mod tray;
+mod updates;
+mod welcome;
+mod wifipanel;
 mod winkey;
 
 use std::io::{self, BufRead, BufReader, Write};
@@ -110,8 +129,7 @@ fn run(seconds: u64) -> io::Result<()> {
     taskbar::restore()
 }
 
-const USAGE: &str =
-    "usage: tern-shell [--dock [seconds] | --hide-test | --restore | --quit | --tray [seconds]]";
+const USAGE: &str = "usage: tern-shell [--dock [seconds] | --themes | --update | --hide-test | --restore | --quit | --tray [seconds]]";
 
 fn seconds(text: &str) -> io::Result<u64> {
     text.parse().map_err(|_| {
@@ -132,6 +150,7 @@ fn dock(seconds: Option<u64>) -> io::Result<()> {
     strip::sharp_text();
     taskbar::hide()?;
     winkey::start();
+    selfupdate::start();
     let shown = dock::run(seconds);
     taskbar::restore()?;
     shown
@@ -155,6 +174,20 @@ fn start(args: &[&str]) -> io::Result<()> {
             Ok(())
         }
         ["--watch", pid] => watch(pid.parse().map_err(io::Error::other)?),
+        // For the file window's settings, to open the editor on the dock.
+        ["--themes"] => {
+            if dock::ask_for_themes() {
+                Ok(())
+            } else {
+                Err(io::Error::other("the dock is not running"))
+            }
+        }
+        // Looks for a newer release and offers it, dock or no dock.
+        ["--update"] => {
+            strip::sharp_text();
+            selfupdate::check_now();
+            Ok(())
+        }
         ["--tray"] => tray::watch(300),
         ["--tray", time] => tray::watch(seconds(time)?),
         ["--hide-test"] => run(60),

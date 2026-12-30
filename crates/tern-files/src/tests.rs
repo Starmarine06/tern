@@ -434,6 +434,10 @@ fn our_menu_opens_acts_and_closes_and_every_page_draws() {
 
     harness.get_by_label("Settings").click();
     settle(&mut harness);
+    // The accent is the dock's until the window stops following its theme.
+    harness.get_by_label("Use the dock's theme").click();
+    harness.step();
+    assert!(!harness.state().1.settings.follow_dock);
     harness.get_by_label("Rose accent").click();
     harness.step();
     assert_eq!(harness.state().1.settings.accent, 3);

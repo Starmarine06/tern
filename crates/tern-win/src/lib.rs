@@ -14,11 +14,16 @@ pub mod logon;
 pub mod menu;
 pub mod namespace;
 pub mod network;
+pub mod notices;
 pub mod ops;
+pub mod outputs;
 pub mod previewer;
+pub mod radios;
 pub mod reveal;
+pub mod screen;
 pub mod shell;
 pub mod thumbs;
+pub mod wifi;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;

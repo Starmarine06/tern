@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::Media::Audio::{
+    IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole, eRender,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -257,14 +259,64 @@ pub fn close(window: isize) {
     let _ = unsafe { PostMessageW(Some(handle(window)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
-/// The speaker's level from 0 to 100, and whether it is muted.
-pub fn volume() -> Option<(u32, bool)> {
+fn speaker() -> Option<IAudioEndpointVolume> {
     // SAFETY: COM is initialised by `start`.
     unsafe {
         let devices: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let speaker = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-        let control: IAudioEndpointVolume = speaker.Activate(CLSCTX_ALL, None).ok()?;
+        speaker.Activate(CLSCTX_ALL, None).ok()
+    }
+}
+
+/// The default microphone's level control.
+fn microphone() -> Option<IAudioEndpointVolume> {
+    // SAFETY: COM is initialised by `start`.
+    unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let microphone = devices.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
+        microphone.Activate(CLSCTX_ALL, None).ok()
+    }
+}
+
+/// Whether the microphone is muted, or `None` without one.
+pub fn microphone_muted() -> Option<bool> {
+    // SAFETY: a live control.
+    unsafe { microphone()?.GetMute().ok().map(BOOL::as_bool) }
+}
+
+pub fn mute_microphone(muted: bool) {
+    if let Some(control) = microphone() {
+        // SAFETY: a live control; no event context.
+        let _ = unsafe { control.SetMute(muted, std::ptr::null()) };
+    }
+}
+
+/// Sets the speaker's level, from 0 to 100, and unmutes it.
+pub fn set_volume(percent: u32) {
+    if let Some(control) = speaker() {
+        // SAFETY: a level from 0 to 1 on a live control; no event context.
+        unsafe {
+            let level = percent.min(100) as f32 / 100.0;
+            let _ = control.SetMasterVolumeLevelScalar(level, std::ptr::null());
+            let _ = control.SetMute(false, std::ptr::null());
+        }
+    }
+}
+
+pub fn set_mute(muted: bool) {
+    if let Some(control) = speaker() {
+        // SAFETY: a live control; no event context.
+        let _ = unsafe { control.SetMute(muted, std::ptr::null()) };
+    }
+}
+
+/// The speaker's level from 0 to 100, and whether it is muted.
+pub fn volume() -> Option<(u32, bool)> {
+    let control = speaker()?;
+    // SAFETY: reads from a live control.
+    unsafe {
         let level = control.GetMasterVolumeLevelScalar().ok()?;
         let muted = control.GetMute().ok()?.as_bool();
         Some(((level * 100.0).round() as u32, muted))

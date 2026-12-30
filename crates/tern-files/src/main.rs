@@ -722,16 +722,36 @@ impl Files {
         self.selection.set(found);
     }
 
+    /// Puts on a theme that has just been changed on the dock.
+    fn follow_theme(&self, ctx: &egui::Context) {
+        if THEME_CHANGED.swap(false, Ordering::Relaxed) && self.settings.follow_dock {
+            self.apply_look(ctx);
+            ctx.request_repaint();
+        }
+    }
+
     /// Applies the look chosen in Settings.
     fn apply_look(&self, ctx: &egui::Context) {
+        let theme = self.settings.follow_dock.then(dock_theme).flatten();
         let accent = tern_ui::ACCENTS
             .get(self.settings.accent)
             .map(|a| a.1)
             .or_else(tern_win::shell::accent)
             .unwrap_or(tern_ui::ACCENTS[0].1);
         let black = self.settings.black;
-        tern_ui::set_look(ctx, tern_ui::Look { accent, black });
-        ctx.set_theme(self.settings.theme);
+        tern_ui::set_look(
+            ctx,
+            tern_ui::Look {
+                accent,
+                black,
+                theme,
+            },
+        );
+        ctx.set_theme(match theme {
+            Some(t) if t.is_light() => egui::ThemePreference::Light,
+            Some(_) => egui::ThemePreference::Dark,
+            None => self.settings.theme,
+        });
         ctx.set_zoom_factor(self.settings.zoom as f32 / 100.0);
     }
 
@@ -949,6 +969,7 @@ impl Files {
 
 impl eframe::App for Files {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.follow_theme(ui.ctx());
         self.show(ui);
     }
 }
@@ -959,6 +980,33 @@ fn folder_argument(arg: std::ffi::OsString) -> PathBuf {
         Some(drive) => format!("{drive}\\").into(),
         None => arg.into(),
     }
+}
+
+/// Set when the dock's theme is no longer what it was.
+static THEME_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Watches the dock's theme, and wakes the window when it changes, so that it
+/// changes too without being clicked on first.
+fn watch_theme(ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let mut worn = dock_theme();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            // A file caught half written reads as nothing: look again.
+            let now = dock_theme();
+            if now.is_some() && now != worn {
+                worn = now;
+                THEME_CHANGED.store(true, Ordering::Relaxed);
+                ctx.request_repaint();
+            }
+        }
+    });
+}
+
+/// The colours of the dock's theme, if it has saved one.
+fn dock_theme() -> Option<tern_ui::Colours> {
+    let file = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Tern\\dock.txt");
+    tern_ui::Colours::from_dock(&std::fs::read_to_string(file).ok()?)
 }
 
 fn main() -> eframe::Result {
@@ -1029,6 +1077,7 @@ fn main() -> eframe::Result {
             tern_ui::install(&cc.egui_ctx);
             let mut files = Files::new(start, settings, settings_file, &cc.egui_ctx);
             files.apply_look(&cc.egui_ctx);
+            watch_theme(cc.egui_ctx.clone());
             files.select_after.extend(chosen);
             if let Ok(RawWindowHandle::Win32(window)) = cc.window_handle().map(|h| h.as_raw()) {
                 files.owner = window.hwnd.get();

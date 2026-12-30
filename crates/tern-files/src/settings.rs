@@ -27,6 +27,8 @@ pub struct Settings {
     /// Index into `tern_ui::ACCENTS`, or one past it for the Windows colour.
     pub accent: usize,
     pub black: bool,
+    /// Wear the colours of the dock's theme.
+    pub follow_dock: bool,
     /// 0 compact, 1 comfortable, 2 roomy.
     pub density: usize,
     /// Percent.
@@ -65,6 +67,7 @@ impl Default for Settings {
             pins: Vec::new(),
             accent: 0,
             black: false,
+            follow_dock: true,
             density: 1,
             zoom: 100,
             stripes: false,
@@ -130,6 +133,7 @@ impl Settings {
                     }
                 }
                 "black" => settings.black = on,
+                "follow_dock" => settings.follow_dock = on,
                 "stripes" => settings.stripes = on,
                 "view" => settings.view = value.parse().unwrap_or(0).min(6),
                 "col_modified" => settings.columns[0] = on,
@@ -181,6 +185,7 @@ impl Settings {
             self.sort,
             self.ascending
         ));
+        text.push_str(&format!("follow_dock={}\n", self.follow_dock));
         let [modified, kind, size] = self.columns;
         text.push_str(&format!(
             "view={}\ncol_modified={modified}\ncol_type={kind}\ncol_size={size}\n\
@@ -266,6 +271,7 @@ mod tests {
             pins: vec!["C:\\a=b".into(), "D:\\x y".into()],
             accent: 3,
             black: true,
+            follow_dock: false,
             density: 2,
             zoom: 115,
             stripes: true,

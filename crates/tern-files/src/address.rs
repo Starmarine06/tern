@@ -258,19 +258,20 @@ impl Files {
         let id = address_id();
         // Pasted text is tidied, and copied files paste as their path.
         ctx.input_mut(|i| {
-            let mut pasted = false;
             for event in &mut i.events {
                 if let egui::Event::Paste(text) = event {
                     *text = clean_pasted(text);
-                    pasted = true;
                 }
             }
+            // The UI library keeps Ctrl+V going down to itself and says nothing
+            // when it finds files rather than text: the key coming up is all
+            // there is. Text has already been pasted by then.
             let asked = i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
+                matches!(e, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. }
                     if modifiers.command && !modifiers.shift)
             });
             if asked
-                && !pasted
+                && tern_win::clipboard::text().is_none_or(|t| t.is_empty())
                 && let Some(address) = clipboard_address()
             {
                 i.events.push(egui::Event::Paste(address));

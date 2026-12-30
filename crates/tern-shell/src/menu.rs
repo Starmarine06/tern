@@ -6,14 +6,17 @@ use std::io;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::dock::ui;
 use crate::look::Look;
 use crate::paint::{Area, Canvas, Picture};
+use crate::place;
+use crate::snap::{self, Layout};
 use crate::tray;
 
 const CLASS: &str = "TernDockMenu";
@@ -22,13 +25,15 @@ const SYMBOLS: &str = "Segoe Fluent Icons";
 
 // Sizes at 100% scaling. The menu doesn't shrink with the dock.
 const WIDE: i32 = 270;
-const ROW: i32 = 32;
+const ROW: i32 = 30;
 const HEAD: i32 = 40;
 const RULE: i32 = 9;
 const GROUP: i32 = 56;
+const TILES: i32 = 52;
 const PAD: i32 = 6;
 
 /// One choice in a row of them.
+#[derive(Clone)]
 pub struct Chip {
     pub id: usize,
     pub text: String,
@@ -50,10 +55,17 @@ pub enum Row {
         switch: Option<bool>,
         /// Red when pointed at.
         danger: bool,
+        /// The letter that chooses it from the keyboard, in capitals.
+        key: Option<char>,
     },
     Choices {
         label: &'static str,
         chips: Vec<Chip>,
+    },
+    /// A row of small screens, one per snap layout, each chosen by its id.
+    Tiles {
+        label: &'static str,
+        tiles: Vec<(usize, Layout)>,
     },
     Rule,
 }
@@ -66,6 +78,20 @@ pub fn item(id: usize, glyph: &'static str, label: impl Into<String>) -> Row {
         label: label.into(),
         switch: None,
         danger: false,
+        key: None,
+    }
+}
+
+/// A line that is also chosen by `key`. The letter is underlined in the label when
+/// the label has it, and shown at the right when it does not.
+pub fn keyed(id: usize, glyph: &'static str, label: impl Into<String>, key: char) -> Row {
+    Row::Item {
+        id,
+        glyph,
+        label: label.into(),
+        switch: None,
+        danger: false,
+        key: Some(key.to_ascii_uppercase()),
     }
 }
 
@@ -75,6 +101,7 @@ impl Row {
             Row::Header { .. } => HEAD,
             Row::Item { .. } => ROW,
             Row::Choices { .. } => GROUP,
+            Row::Tiles { .. } => TILES,
             Row::Rule => RULE,
         })
     }
@@ -106,6 +133,19 @@ fn layout(rows: &[Row], width: i32) -> (Vec<(Area, usize)>, Vec<Area>, i32) {
                         h: ui(28),
                     };
                     hits.push((at, chip.id));
+                }
+            }
+            Row::Tiles { tiles, .. } => {
+                let inner = area.w - ui(16);
+                let each = inner / tiles.len().max(1) as i32;
+                for (n, (id, _)) in tiles.iter().enumerate() {
+                    let at = Area {
+                        x: area.x + ui(8) + each * n as i32,
+                        y: area.y + ui(23),
+                        w: each,
+                        h: ui(28),
+                    };
+                    hits.push((at, *id));
                 }
             }
             Row::Header { .. } | Row::Rule => {}
@@ -146,9 +186,13 @@ fn step(ids: &[usize], from: Option<usize>, down: bool) -> Option<usize> {
 }
 
 fn draw(menu: &Menu, window: HWND) {
-    let Some(canvas) = Canvas::new(menu.size.0, menu.size.1) else {
-        return;
-    };
+    if let Some(canvas) = paint(menu) {
+        canvas.show(window, menu.at.0, menu.at.1);
+    }
+}
+
+fn paint(menu: &Menu) -> Option<Canvas> {
+    let canvas = Canvas::new(menu.size.0, menu.size.1)?;
     let look = menu.look;
     let ink = look.ink(240);
     let whole = Area {
@@ -158,7 +202,11 @@ fn draw(menu: &Menu, window: HWND) {
         h: menu.size.1,
     };
     // Nearly solid whatever the dock is, so that words stay readable.
-    canvas.fill(whole, ui(12), look.surface(0) & 0x00FF_FFFF | 0xF6 << 24);
+    canvas.fill(
+        whole,
+        look.corner(ui(12)),
+        look.surface(0) & 0x00FF_FFFF | 0xF6 << 24,
+    );
     canvas.outline(whole, ui(12), look.ink(50));
     for (row, &area) in menu.rows.iter().zip(&menu.places) {
         match row {
@@ -199,11 +247,13 @@ fn draw(menu: &Menu, window: HWND) {
                 label,
                 switch,
                 danger,
+                key,
             } => {
+                let key = *key;
                 let lit = menu.hover == Some(*id);
                 if lit {
                     let fill = if *danger { 0xFFC4_2B1C } else { look.ink(30) };
-                    canvas.fill(area, ui(8), fill);
+                    canvas.fill(area, look.corner(ui(8)), fill);
                 }
                 let color = if lit && *danger { 0xFFFF_FFFF } else { ink };
                 let symbol = Area {
@@ -212,13 +262,30 @@ fn draw(menu: &Menu, window: HWND) {
                     ..area
                 };
                 canvas.text(symbol, glyph, SYMBOLS, ui(15), color);
-                let room = if switch.is_some() { ui(48) } else { ui(8) };
+                let room = if switch.is_some() {
+                    ui(48)
+                } else if key.is_some() {
+                    ui(34)
+                } else {
+                    ui(8)
+                };
                 let text = Area {
                     x: area.x + ui(40),
                     w: area.w - ui(40) - room,
                     ..area
                 };
                 canvas.words(text, label, WORDS, ui(13), color);
+                // The letter that chooses the row, drawn as a key.
+                if let Some(key) = key {
+                    let cap = Area {
+                        x: area.x + area.w - ui(28),
+                        y: area.y + (area.h - ui(18)) / 2,
+                        w: ui(20),
+                        h: ui(18),
+                    };
+                    canvas.fill(cap, ui(5), look.ink(if lit { 40 } else { 20 }));
+                    canvas.text(cap, &key.to_string(), WORDS, ui(11), look.ink(190));
+                }
                 if let Some(on) = *switch {
                     let track = Area {
                         x: area.x + area.w - ui(42),
@@ -226,7 +293,7 @@ fn draw(menu: &Menu, window: HWND) {
                         w: ui(34),
                         h: ui(18),
                     };
-                    canvas.fill(track, ui(9), if on { 0xFF4C_A8F0 } else { look.ink(60) });
+                    canvas.fill(track, ui(9), if on { look.accent() } else { look.ink(60) });
                     let knob = Area {
                         x: track.x + if on { ui(18) } else { ui(3) },
                         y: track.y + ui(3),
@@ -234,6 +301,33 @@ fn draw(menu: &Menu, window: HWND) {
                         h: ui(12),
                     };
                     canvas.fill(knob, ui(6), 0xFFFF_FFFF);
+                }
+            }
+            Row::Tiles { label, tiles } => {
+                let title = Area {
+                    x: area.x + ui(10),
+                    y: area.y + ui(3),
+                    w: area.w - ui(20),
+                    h: ui(18),
+                };
+                canvas.words(title, label, WORDS, ui(11), look.ink(160));
+                for &(id, layout) in tiles {
+                    let Some(&(at, _)) = menu.hits.iter().find(|h| h.1 == id) else {
+                        continue;
+                    };
+                    let lit = menu.hover == Some(id);
+                    if lit {
+                        canvas.fill(at, look.corner(ui(7)), look.ink(40));
+                    }
+                    let side = ui(22);
+                    let icon = Area {
+                        x: at.x + (at.w - side) / 2,
+                        y: at.y + (at.h - side) / 2,
+                        w: side,
+                        h: side,
+                    };
+                    let frame = look.ink(if lit { 240 } else { 150 });
+                    snap::paint(&canvas, icon, layout, frame, snap::ACCENT);
                 }
             }
             Row::Choices { label, chips } => {
@@ -259,7 +353,7 @@ fn draw(menu: &Menu, window: HWND) {
                         };
                         canvas.fill(dot, side / 2, 0xFF00_0000 | color);
                         let ring = if chip.selected {
-                            0xFF4C_A8F0
+                            look.accent()
                         } else {
                             look.ink(90)
                         };
@@ -272,34 +366,38 @@ fn draw(menu: &Menu, window: HWND) {
                             h: at.h - ui(4),
                         };
                         let fill = match (chip.selected, lit) {
-                            (true, _) => 0xFF2F_6FB0,
+                            (true, _) => look.accent(),
                             (false, true) => look.ink(40),
                             (false, false) => look.ink(16),
                         };
-                        canvas.fill(pill, ui(7), fill);
-                        let color = if chip.selected { 0xFFFF_FFFF } else { ink };
+                        canvas.fill(pill, look.corner(ui(7)), fill);
+                        let color = if chip.selected { look.on_accent() } else { ink };
                         canvas.text(pill, &chip.text, WORDS, ui(11), color);
                     }
                 }
             }
         }
     }
-    canvas.show(window, menu.at.0, menu.at.1);
+    Some(canvas)
 }
 
-/// Puts the menu above `bottom`, centred on `middle`, and waits for a choice.
-/// Returns its number, or 0 if the menu was left.
-pub fn show(rows: Vec<Row>, look: Look, middle: i32, bottom: i32) -> usize {
+/// Opens the menu from `anchor`, away from the dock's edge, and waits for a
+/// choice. Returns its number, or 0 if the menu was left.
+pub fn show(rows: Vec<Row>, look: Look, anchor: (i32, i32)) -> usize {
     let Ok(window) = create() else {
         return 0;
     };
     let width = ui(WIDE);
     let (hits, places, height) = layout(&rows, width);
-    // SAFETY: takes a constant.
-    let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let at = (
-        (middle - width / 2).min(screen - width - ui(8)).max(ui(8)),
-        (bottom - height).max(0),
+    // SAFETY: takes constants.
+    let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let at = place::popup(
+        crate::dock::edge(),
+        screen,
+        crate::dock::clearance(),
+        ui(8),
+        anchor,
+        (width, height),
     );
     MENU.set(Some(Menu {
         rows,
@@ -316,7 +414,7 @@ pub fn show(rows: Vec<Row>, look: Look, middle: i32, bottom: i32) -> usize {
     unsafe {
         let before = GetForegroundWindow();
         ShowWindow(window, SW_SHOW);
-        SetForegroundWindow(window);
+        focus(window);
         // So that a click anywhere else comes here and closes the menu.
         SetCapture(window);
         let mut message: MSG = std::mem::zeroed();
@@ -337,6 +435,38 @@ pub fn show(rows: Vec<Row>, look: Look, middle: i32, bottom: i32) -> usize {
         DestroyWindow(window);
         chosen
     }
+}
+
+/// Takes the keyboard. Opened by Win+X, the dock is in the background, and
+/// Windows refuses it a plain `SetForegroundWindow`: the menu would show while
+/// keys still went to the program underneath.
+pub fn focus(window: HWND) {
+    // SAFETY: our own window; the input queues are only joined for this call.
+    unsafe {
+        // An empty key makes us the program that last had input.
+        crate::dock::send(&[(0xE8, true), (0xE8, false)]);
+        SetForegroundWindow(window);
+        let front = GetForegroundWindow();
+        if front != window {
+            let theirs = GetWindowThreadProcessId(front, null_mut());
+            let ours = GetCurrentThreadId();
+            if theirs != 0 && AttachThreadInput(ours, theirs, 1) != 0 {
+                SetForegroundWindow(window);
+                AttachThreadInput(ours, theirs, 0);
+            }
+        }
+        SetFocus(window);
+    }
+}
+
+/// The row that a letter key chooses, if any.
+fn accelerator(rows: &[Row], key: u16) -> Option<usize> {
+    rows.iter().find_map(|row| match row {
+        Row::Item {
+            id, key: Some(k), ..
+        } if *k as u16 == key => Some(*id),
+        _ => None,
+    })
 }
 
 /// Records an answer, which ends the wait.
@@ -405,7 +535,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 });
                 hover(next);
             }
-            _ => {}
+            _ => {
+                let found =
+                    MENU.with_borrow(|m| m.as_ref().and_then(|m| accelerator(&m.rows, w as u16)));
+                if let Some(id) = found {
+                    choose(id);
+                }
+            }
         },
         // Alt+Tab, or another program taking over.
         WM_KILLFOCUS => choose(0),

@@ -3,7 +3,10 @@
 ; release from the Spotlight repository and then calls this.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.3.0"
+#endif
+#ifndef BuildDir
+  #define BuildDir "..\target\release"
 #endif
 
 [Setup]
@@ -12,6 +15,10 @@ AppName=Tern
 AppVersion={#AppVersion}
 AppPublisher=Starmarine06
 AppPublisherURL=https://github.com/Starmarine06/tern
+AppSupportURL=https://github.com/Starmarine06/tern/issues
+AppUpdatesURL=https://github.com/Starmarine06/tern/releases
+VersionInfoVersion={#AppVersion}
+LicenseFile=..\LICENSE
 DefaultDirName={localappdata}\Programs\Tern
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -31,19 +38,27 @@ Name: "files"; Description: "Open folders and Win+E in Tern instead of Explorer"
 Name: "dock"; Description: "Replace the taskbar with the Tern dock, and start it when I sign in"; GroupDescription: "Make Tern your:"
 
 [Files]
-Source: "..\target\release\tern-files.exe"; DestDir: "{app}"; DestName: "tern.exe"; Flags: ignoreversion
-Source: "..\target\release\tern-shell.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\tern-files.exe"; DestDir: "{app}"; DestName: "tern.exe"; Flags: ignoreversion
+Source: "{#BuildDir}\tern-shell.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\BlinkseekSetup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedBlinkseek
 
 [Icons]
 Name: "{autoprograms}\Tern"; Filename: "{app}\tern.exe"
+Name: "{autoprograms}\Tern dock"; Filename: "{app}\tern-shell.exe"; Parameters: "--dock"
+Name: "{autoprograms}\Tern - give me the taskbar back"; Filename: "{app}\tern-shell.exe"; Parameters: "--restore"
+
+[UninstallDelete]
+; Copies stepped aside by updates.
+Type: files; Name: "{app}\*.old*"
 
 [Run]
 ; Blinkseek is what the dock's Search opens. Skipped when it is already there.
 Filename: "{tmp}\BlinkseekSetup.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"; StatusMsg: "Installing Blinkseek..."; Flags: waituntilterminated; Check: NeedBlinkseek
 Filename: "{app}\tern.exe"; Parameters: "--make-default"; StatusMsg: "Setting Tern as the folder opener..."; Flags: runhidden waituntilterminated; Tasks: files
-Filename: "{app}\tern-shell.exe"; Parameters: "--dock"; Flags: nowait runhidden; Tasks: dock
+Filename: "{app}\tern-shell.exe"; Parameters: "--dock"; Flags: nowait runhidden; Tasks: dock; Check: not Relaunch
+; An update started from a running dock puts it back.
+Filename: "{app}\tern-shell.exe"; Parameters: "--dock"; Flags: nowait runhidden; Check: Relaunch
 Filename: "{app}\tern.exe"; Description: "Open Tern"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -54,6 +69,15 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM tern-shell.exe"; Flags: runh
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM tern.exe"; Flags: runhidden; RunOnceId: "StopTern"
 
 [Code]
+function Relaunch: Boolean;
+var
+  N: Integer;
+begin
+  Result := False;
+  for N := 1 to ParamCount do
+    if CompareText(ParamStr(N), '/RELAUNCH') = 0 then Result := True;
+end;
+
 function NeedBlinkseek: Boolean;
 begin
   Result := not FileExists(ExpandConstant('{localappdata}\Programs\Blinkseek\blinkseek.exe'));

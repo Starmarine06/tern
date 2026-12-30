@@ -26,13 +26,15 @@ use crate::dock::{lettering, scaled};
 use crate::look::Look;
 use crate::motion;
 use crate::paint::{Area, Canvas, Picture};
+use crate::place;
+use crate::snap::{self, Layout};
 use crate::tray;
 
 const CLASS: &str = "TernDockPreview";
 const WM_MOUSELEAVE: u32 = 0x2A3;
 const FADE: usize = 1;
 /// Tenths of a second the pointer rests on an icon before its windows show.
-const REST: u32 = 4;
+const REST: u32 = 2;
 /// Tenths of a second away before they go, enough to cross the gap to them.
 const LINGER: u32 = 3;
 
@@ -163,9 +165,8 @@ pub struct Request {
     pub windows: Vec<(isize, String)>,
     /// Stands in for a minimised window, which has nothing to show.
     pub icon: Option<Picture>,
-    /// The middle of the program's icon and the lowest the preview may reach.
-    pub middle: i32,
-    pub bottom: i32,
+    /// Level with the program's icon, just clear of the dock.
+    pub anchor: (i32, i32),
     pub look: Look,
 }
 
@@ -206,6 +207,23 @@ fn close_area(card: Area) -> Area {
     }
 }
 
+/// The button that opens the snap layouts, just left of the close cross.
+fn snap_area(card: Area) -> Area {
+    let close = close_area(card);
+    Area {
+        x: close.x - close.w - scaled(4),
+        ..close
+    }
+}
+
+/// What a click on a card was for.
+#[derive(Clone, Copy)]
+enum Pick {
+    Close,
+    Snap,
+    Switch,
+}
+
 fn paint(preview: &mut Preview) {
     let (Some(request), Some(canvas)) = (&preview.request, &preview.canvas) else {
         return;
@@ -222,16 +240,26 @@ fn paint(preview: &mut Preview) {
     for (n, (&card, (handle, title))) in preview.cards.iter().zip(&request.windows).enumerate() {
         let lit = preview.hover == Some(n);
         if lit {
-            canvas.fill(card, scaled(10), look.ink(30));
+            canvas.fill(card, look.corner(scaled(10)), look.ink(30));
         }
+        // Leaves room for the snap button and the close cross.
         let text = Area {
             x: card.x + scaled(28),
             y: card.y + scaled(4),
-            w: card.w - scaled(56),
+            w: card.w - scaled(84),
             h: scaled(22),
         };
         canvas.text(text, title, "Segoe UI", lettering(12), look.ink(240));
         if lit {
+            let snapper = snap_area(card);
+            canvas.fill(snapper, look.corner(scaled(6)), look.ink(60));
+            let inside = Area {
+                x: snapper.x + scaled(3),
+                y: snapper.y + scaled(3),
+                w: snapper.w - scaled(6),
+                h: snapper.h - scaled(6),
+            };
+            snap::paint(canvas, inside, Layout::Left, look.ink(230), snap::ACCENT);
             let cross = close_area(card);
             canvas.fill(cross, scaled(6), 0xFFC4_2B1C);
             canvas.text(
@@ -261,7 +289,7 @@ fn paint(preview: &mut Preview) {
 }
 
 /// Asks Windows to draw a live picture of each window into its card.
-fn register(owner: HWND, windows: &[(isize, String)], cards: &[Area]) -> Vec<isize> {
+pub fn register(owner: HWND, windows: &[(isize, String)], cards: &[Area]) -> Vec<isize> {
     let mut thumbs = Vec::new();
     for ((handle, _), &card) in windows.iter().zip(cards) {
         // SAFETY: stale handles make these fail; what is registered is given
@@ -293,7 +321,7 @@ fn register(owner: HWND, windows: &[(isize, String)], cards: &[Area]) -> Vec<isi
     thumbs
 }
 
-fn release(thumbs: Vec<isize>) {
+pub fn release(thumbs: Vec<isize>) {
     for thumb in thumbs {
         // SAFETY: each was registered by `register`.
         unsafe { DwmUnregisterThumbnail(thumb) };
@@ -310,19 +338,31 @@ pub fn show(request: Request) {
             .is_some_and(|old| old.key == request.key && handles(old) == handles(&request));
         let fresh = p.request.is_none();
         // SAFETY: takes nothing.
-        let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let edge = request.look.edge;
+        // Beside an upright dock there is that much less room.
+        let taken = if edge.upright() {
+            crate::dock::clearance()
+        } else {
+            0
+        };
         let tall = scaled(HEAD + PICTURE);
         let (cards, width, height) = layout(
             request.windows.len(),
-            screen - scaled(PAD) * 2,
+            screen.0 - taken - scaled(PAD) * 2,
             scaled(WIDE),
             tall,
             scaled(PAD),
         );
-        let x = (request.middle - width / 2)
-            .min(screen - width - scaled(PAD))
-            .max(scaled(PAD));
-        let place = (x, request.bottom - height, width, height);
+        let (x, y) = place::popup(
+            edge,
+            screen,
+            0,
+            scaled(PAD),
+            request.anchor,
+            (width, height),
+        );
+        let place = (x, y, width, height);
         p.canvas = Canvas::new(width, height);
         p.cards = cards;
         p.request = Some(request);
@@ -412,6 +452,21 @@ pub fn under_pointer() -> bool {
     }
 }
 
+/// Asks for a layout beside a card, then moves its window there. The preview
+/// closes first, and stays closed while the pointer is on the same icon.
+fn snap_card(own: HWND, handle: isize, card: Area, look: Look) {
+    let mut at: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: fills the rectangle for our own window.
+    unsafe { GetWindowRect(own, &mut at) };
+    dismiss(None);
+    let middle = at.left + card.x + card.w / 2;
+    let bottom = at.top + card.y;
+    if let Some(layout) = snap::pick(look, (middle, bottom)) {
+        snap::apply(handle as HWND, layout);
+        apps::switch_to(handle, 0);
+    }
+}
+
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let point = (
         i32::from(l as u16 as i16),
@@ -467,19 +522,40 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_LBUTTONUP | WM_MBUTTONUP => {
             let hit = PREVIEW.with_borrow(|p| {
                 let n = card_at(p)?;
-                let handle = p.request.as_ref()?.windows.get(n)?.0;
-                let cross = close_area(p.cards[n]).holds(point.0, point.1);
-                Some((handle, cross || message == WM_MBUTTONUP))
+                let card = p.cards[n];
+                let request = p.request.as_ref()?;
+                let handle = request.windows.get(n)?.0;
+                let (x, y) = point;
+                let pick = if message == WM_MBUTTONUP || close_area(card).holds(x, y) {
+                    Pick::Close
+                } else if snap_area(card).holds(x, y) {
+                    Pick::Snap
+                } else {
+                    Pick::Switch
+                };
+                Some((handle, card, request.look, pick))
             });
             match hit {
                 // The next look at the windows drops its card.
-                Some((handle, true)) => apps::close(handle),
-                Some((handle, false)) => {
+                Some((handle, _, _, Pick::Close)) => apps::close(handle),
+                Some((handle, card, look, Pick::Snap)) => snap_card(window, handle, card, look),
+                Some((handle, _, _, Pick::Switch)) => {
                     dismiss(None);
                     // Nothing counts as in front, so this never minimises.
                     apps::switch_to(handle, 0);
                 }
                 None => {}
+            }
+        }
+        // The same choice as the snap button, from anywhere on the card.
+        WM_RBUTTONUP => {
+            let hit = PREVIEW.with_borrow(|p| {
+                let n = card_at(p)?;
+                let request = p.request.as_ref()?;
+                Some((request.windows.get(n)?.0, p.cards[n], request.look))
+            });
+            if let Some((handle, card, look)) = hit {
+                snap_card(window, handle, card, look);
             }
         }
         WM_TIMER if w == FADE => {

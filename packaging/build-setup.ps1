@@ -7,6 +7,7 @@ Set-Location $root
 New-Item -ItemType Directory -Force dist | Out-Null
 
 cargo build --release -p tern-files -p tern-shell
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
 if ($LASTEXITCODE) { throw "build failed" }
 
 $release = gh release view -R Starmarine06/Spotlight --json tagName,assets | ConvertFrom-Json
@@ -21,7 +22,7 @@ Write-Host "Blinkseek $($release.tagName) verified"
 
 $version = ([regex]'(?m)^version = "([^"]+)"').Match((Get-Content crates\tern-files\Cargo.toml -Raw)).Groups[1].Value
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-& $iscc /Q "/DAppVersion=$version" packaging\tern.iss
+& $iscc /Q "/DAppVersion=$version" "/DBuildDir=$target\release" packaging\tern.iss
 if ($LASTEXITCODE) { throw "the installer did not build" }
 $setup = Get-Item dist\TernSetup.exe
 $sum = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()

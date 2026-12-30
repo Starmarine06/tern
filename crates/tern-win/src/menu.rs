@@ -154,6 +154,7 @@ fn serve(requests: &Receiver<Request>, ready: &Sender<u32>) {
     if ready.send(unsafe { GetCurrentThreadId() }).is_err() {
         return;
     }
+    warm(window);
     let mut message = MSG::default();
     // SAFETY: a standard message loop on the thread that owns the window.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
@@ -168,6 +169,25 @@ fn serve(requests: &Receiver<Request>, ready: &Sender<u32>) {
         unsafe {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Builds a file's menu and a folder's once and throws them away. The first one
+/// loads every program's additions, which can take over a second; done here,
+/// nobody waits for it.
+fn warm(window: HWND) {
+    let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()));
+    for item in [windows.join("win.ini"), windows] {
+        let Ok(menu) = context_menu(window, &[item]) else {
+            continue;
+        };
+        // SAFETY: the handle is made and destroyed here.
+        unsafe {
+            if let Ok(handle) = CreatePopupMenu() {
+                let _ = menu.QueryContextMenu(handle, 0, 1, 0x7FFF, CMF_NORMAL);
+                let _ = DestroyMenu(handle);
+            }
         }
     }
 }

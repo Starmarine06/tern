@@ -1,9 +1,9 @@
-# Where things stand (22 Dec 2026)
+# Where things stand (30 Dec 2026)
 
-**Tern 0.2.0 is released** and nothing is in progress. The tree is clean and
-matches `master`. Start a feature or a fix from here.
+**Tern 0.3.0 is released**: the dock's own Start, quick settings, calendar,
+notifications, task view and Wi-Fi list, the theme editor, and an updater.
 
-- Tern: https://github.com/Starmarine06/tern/releases/tag/v0.2.0
+- Tern: https://github.com/Starmarine06/tern/releases/tag/v0.3.0
 - Blinkseek 2.0.0 (the dock's Search): https://github.com/Starmarine06/Spotlight/releases/tag/v2.0.0
 
 ## Layout
@@ -23,6 +23,8 @@ matches `master`. Start a feature or a fix from here.
   Needs Inno Setup 6 and the GitHub CLI.
 - Release: bump the version in the crates, commit, tag `vX.Y.Z`, push, then
   `gh release create` with `TernSetup.exe` and `TernSetup.exe.sha256`.
+  Installed copies update from those two files (`selfupdate.rs`), so both names
+  and the `vX.Y.Z` tag must stay as they are.
 - Blinkseek's own installer is built from the Spotlight repo
   (`packaging\blinkseek.iss`). Build it with a target folder on C:, since X: is tight.
 
@@ -37,21 +39,16 @@ To go back to Explorer: `tern-shell.exe --restore`, then
 `%LOCALAPPDATA%\Tern\restore-explorer.reg`). The uninstaller does both.
 
 ## Not checked by hand
-See [TESTING.md](TESTING.md). In short: a real sign-out for the sign-in tasks,
-the tab glide, the uninstaller, a fresh install on a PC without Blinkseek, and
-the dock's Windows key tap, app menus, volume, clock, full screen games and
-colour picker.
+See [TESTING.md](TESTING.md). Also: theme Import and Export, the text colour
+picker, joining a Wi-Fi network from the dock's list, the uninstaller, a fresh
+install on a PC without Blinkseek, and a real sign-out for the sign-in tasks.
 
 ## Known gaps
-- Dock: main screen only, no blur, no icon magnification, no language switcher,
-  no notifications list. PowerToys' tray icon does not reach it. A tray icon that
-  appears while Start is open can be missed.
-- Opening Start puts Windows' taskbar in a higher layer until a window is clicked.
+- Dock: main screen only, no blur, no language switcher.
+- Explorer still runs underneath as the Windows shell.
 - Some programs start `explorer.exe` directly and still open Explorer.
 - Space-preview works only inside Tern. An SVG shows as its markup when Windows has no picture for it, and an animated GIF shows only its first frame.
-- Blinkseek has no Store listing yet, so without it the dock asks once and
-  falls back to Windows Search. Swap the link in `dock.rs` once there is one.
-- The installer is unsigned, so SmartScreen warns.
-- One address bar test and one right-click menu test have each failed once
-  under load; both pass on rerun.
-- X: has about 2 GB free. `cargo clean` frees most of it.
+- The installer is unsigned, so SmartScreen warns. The updater's checksum comes
+  from the same release as the installer, so it catches a bad download, not a
+  taken-over release.
+- A few file window tests are timing-sensitive and can fail once under load.

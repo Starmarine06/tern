@@ -192,6 +192,15 @@ impl Files {
                 };
                 let settings = &mut self.settings;
                 section(ui, "Appearance", &mut |ui| {
+                    ui.checkbox(&mut settings.follow_dock, "Use the dock's theme");
+                    if ui.button("Open the theme editor").clicked() {
+                        run_dock("--themes");
+                    }
+                    ui.add_space(6.0);
+                    // The dock's theme decides these while it is followed.
+                    if settings.follow_dock {
+                        ui.disable();
+                    }
                     ui.horizontal(|ui| {
                         for (label, theme) in [
                             ("Follow Windows", ThemePreference::System),
@@ -228,6 +237,8 @@ impl Files {
                         }
                     });
                     ui.add_space(6.0);
+                });
+                section(ui, "Layout", &mut |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Row spacing");
                         for (n, label) in ["Compact", "Comfortable", "Roomy"].iter().enumerate() {
@@ -279,6 +290,15 @@ impl Files {
                          %LOCALAPPDATA%\\Tern\\restore-explorer.reg.",
                     );
                 });
+                section(ui, "Updates", &mut |ui| {
+                    note(
+                        ui,
+                        concat!("You have Tern ", env!("CARGO_PKG_VERSION"), "."),
+                    );
+                    if ui.button("Check for updates").clicked() {
+                        run_dock("--update");
+                    }
+                });
                 section(ui, "Pinned folders", &mut |ui| {
                     if settings.pins.is_empty() {
                         note(ui, "Right-click a folder and choose \"Pin to sidebar\".");
@@ -305,4 +325,16 @@ impl Files {
             self.save_settings();
         }
     }
+}
+
+/// Runs the dock's program, beside this one, for something only it does.
+fn run_dock(what: &str) {
+    let Some(dock) = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("tern-shell.exe"))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    let _ = std::process::Command::new(dock).arg(what).spawn();
 }

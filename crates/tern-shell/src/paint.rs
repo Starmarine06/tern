@@ -208,6 +208,22 @@ impl Canvas {
         path
     }
 
+    /// Fills `area` with whatever `color` says for each place in it, given how
+    /// far across and down that is, from 0 to 1. Colours are `0xRRGGBB`.
+    pub fn shade(&self, area: Area, color: impl Fn(f32, f32) -> u32) {
+        let (w, h) = (area.w.max(1), area.h.max(1));
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let across = x as f32 / (w - 1).max(1) as f32;
+                let down = y as f32 / (h - 1).max(1) as f32;
+                let [_, r, g, b] = color(across, down).to_be_bytes();
+                pixels.extend_from_slice(&[r, g, b, 0xFF]);
+            }
+        }
+        self.picture(&Picture::from_rgba(w as usize, h as usize, pixels), area);
+    }
+
     /// A filled rectangle with rounded corners; colours are `0xAARRGGBB`.
     pub fn fill(&self, area: Area, radius: i32, color: u32) {
         let path = Self::path(area, radius);
@@ -251,6 +267,10 @@ impl Canvas {
 
     /// One line centred in `area`.
     pub fn text(&self, area: Area, value: &str, face: &str, size: i32, color: u32) {
+        self.line(area, value, face, size, color, StringAlignmentCenter);
+    }
+
+    fn line(&self, area: Area, value: &str, face: &str, size: i32, color: u32, align: i32) {
         let text = wide(value);
         let rect = RectF {
             X: area.x as f32,
@@ -261,6 +281,7 @@ impl Canvas {
         // SAFETY: each object is made, used and deleted here.
         unsafe {
             with_font(face, size, |font, format| {
+                GdipSetStringFormatAlign(format, align);
                 let mut brush = null_mut();
                 GdipCreateSolidFill(color, &mut brush);
                 GdipDrawString(
@@ -279,8 +300,7 @@ impl Canvas {
 
     /// One line starting at the left of `area`, centred top to bottom.
     pub fn words(&self, area: Area, value: &str, face: &str, size: i32, color: u32) {
-        let wide = self.measure(value, face, size).min(area.w);
-        self.text(Area { w: wide, ..area }, value, face, size, color);
+        self.line(area, value, face, size, color, StringAlignmentNear);
     }
 
     /// How wide a line of text comes out.

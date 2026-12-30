@@ -2727,14 +2727,14 @@ dependencies = [
 
 [[package]]
 name = "tern-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "zip",
 ]
 
 [[package]]
 name = "tern-files"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "eframe",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "tern-probe"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "eframe",
  "open",
@@ -2763,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "tern-shell"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tern-win",
  "windows-sys 0.101.0",
@@ -2772,14 +2772,14 @@ dependencies = [
 
 [[package]]
 name = "tern-ui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "eframe",
 ]
 
 [[package]]
 name = "tern-win"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tern-core",
  "windows 0.101.0",

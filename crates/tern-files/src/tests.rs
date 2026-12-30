@@ -1165,3 +1165,36 @@ fn the_preview_pane_shows_inside_folders_zips_and_binary_files() {
     assert!(harness.query_all_by_label_contains("\"list\": [").count() > 0);
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_delete_stopped_by_a_program_says_which() {
+    let root = std::env::temp_dir().join(format!("tern-blocked-{}", std::process::id()));
+    let folder = root.join("busy");
+    fs::create_dir_all(&folder).unwrap();
+    let mut child = std::process::Command::new("cmd")
+        .args(["/c", "pause"])
+        .current_dir(&folder)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut harness = open_in(&root);
+
+    harness.get_by_label("busy").click();
+    harness.step();
+    harness.key_press(Key::Delete);
+    wait_for(&mut harness, |app| app.dialog.is_some());
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(folder.exists());
+    assert!(matches!(
+        &harness.state().1.dialog,
+        Some(crate::dialogs::Dialog::Holders {
+            after_delete: true,
+            found: Some(Ok(found)),
+            ..
+        }) if found.holders.iter().any(|h| h.id == child.id())
+    ));
+    fs::remove_dir_all(&root).unwrap();
+}

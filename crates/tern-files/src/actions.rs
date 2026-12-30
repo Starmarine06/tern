@@ -30,6 +30,11 @@ pub enum Done {
         why: Why,
         result: Result<Report, String>,
     },
+    /// A delete left these behind, and this is what has them.
+    Blocked {
+        paths: Vec<PathBuf>,
+        found: tern_win::holders::Found,
+    },
     /// A network dialog closed: the drives may have changed.
     Network { error: Option<String> },
     Menu {
@@ -536,6 +541,30 @@ impl Files {
         }
     }
 
+    /// After a delete, finds out whether what is still there is in use. A delete
+    /// the user called off leaves things too, so nothing shows unless it is.
+    fn explain_leftovers(&mut self, items: &[PathBuf], ctx: &egui::Context) {
+        let paths: Vec<PathBuf> = items
+            .iter()
+            .filter(|i| i.symlink_metadata().is_ok())
+            .cloned()
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (tx, ctx) = (self.jobs.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            // If Windows can't tell, it has already said the delete failed.
+            if let Ok(found) = tern_win::holders::find(&paths)
+                && (!found.holders.is_empty() || !found.stuck.is_empty())
+            {
+                // Fails only if the window closed first.
+                let _ = tx.send(Done::Blocked { paths, found });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     pub fn receive_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(done) = self.jobs.1.try_recv() {
             match done {
@@ -543,6 +572,9 @@ impl Files {
                     self.busy -= 1;
                     if matches!(op, Op::Copy { .. }) {
                         self.progress = None;
+                    }
+                    if let Op::Delete { items, .. } = &op {
+                        self.explain_leftovers(items, ctx);
                     }
                     match result {
                         Ok(report) => self.finish_op(op, why, report, ctx),
@@ -565,6 +597,7 @@ impl Files {
                         Err(err) => self.message = Some(err),
                     }
                 }
+                Done::Blocked { paths, found } => self.show_blocked(paths, found),
                 Done::Network { error } => {
                     self.load_drives(ctx);
                     self.refresh(ctx);

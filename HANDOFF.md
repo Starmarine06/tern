@@ -1,9 +1,9 @@
 # Where things stand (30 Dec 2026)
 
-**Tern 0.3.0 is released**: the dock's own Start, quick settings, calendar,
-notifications, task view and Wi-Fi list, the theme editor, and an updater.
+**Tern 0.3.1 is released**, a bug fix: "Who's using this?" finds folder, mapped
+and running-program locks, and opens by itself when a delete fails.
 
-- Tern: https://github.com/Starmarine06/tern/releases/tag/v0.3.0
+- Tern: https://github.com/Starmarine06/tern/releases/tag/v0.3.1
 - Blinkseek 2.0.0 (the dock's Search): https://github.com/Starmarine06/Spotlight/releases/tag/v2.0.0
 
 ## Layout

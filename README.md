@@ -32,7 +32,8 @@ switch the daily check off in the menu. Nothing else is sent anywhere. Version
 - Shortcuts are named without `.lnk`, and can be dragged to the dock
 - Right-click: run as administrator, create a shortcut, open its target
 - Zip files opened like folders, bulk rename, undo and redo
-- Network drives, the Recycle Bin, and "Who's using this?" for locked files
+- Network drives, the Recycle Bin, and "Who's using this?" for locked files and folders, which opens by
+  itself when a delete fails
 - Can open folders, "Show in folder" and Win+E in place of Explorer
 
 ## Dock

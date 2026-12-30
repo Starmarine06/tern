@@ -37,7 +37,7 @@ Tern should not be offered as a replacement until the "Needed" list is empty.
 - Network page; phones and cameras under This PC (not tried with a real device)
 - A zip inside a zip opens in Tern (read only)
 - Rename many files at once, with a preview and one undo (F2 on a selection)
-- "Who's using this?": the programs holding a file, with close and force quit
+- "Who's using this?": the programs holding a file or folder, with close and force quit
 - Address bar: suggestions, Tab completion, history (F4), folder drop-downs,
   copy button and right-click menu, middle-click a folder for a new tab
 - Warns when a rename changes the extension; remembers window size and sort
